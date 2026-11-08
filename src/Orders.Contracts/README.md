@@ -13,6 +13,7 @@ throws `ArgumentOutOfRangeException` when the ID is zero or negative.
 | `-1` | Throws `ArgumentOutOfRangeException` |
 
 Callers should validate that the ID is positive before requesting an order.
+Invalid IDs should be rejected rather than replaced with a default order ID.
 The existing `Orders.Checks` console program checks a positive ID, zero and
 minus one.
 
