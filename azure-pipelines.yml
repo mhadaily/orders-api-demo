@@ -39,12 +39,9 @@ stages:
             steps:
             - download: current
               artifact: orders-api-web
-            # `sc-globomantics-orders-azure` is a PROPOSED service-connection alias,
-            # not a confirmed resource. Module 1 never enables deployStaging.
             - task: AzureWebApp@1
               inputs:
                 azureSubscription: sc-globomantics-orders-azure
                 appType: webAppLinux
-                # Illustrative scenario name only; verify the app and runtime before enabling deployStaging. [VERIFY: V01]
-                appName: app-globomantics-orders-stg
+                appName: app-globomantics-orders-mh
                 package: $(Pipeline.Workspace)/orders-api-web
