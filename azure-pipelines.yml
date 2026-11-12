@@ -44,4 +44,4 @@ stages:
                 azureSubscription: sc-globomantics-orders-azure
                 appType: webAppLinux
                 appName: app-globomantics-orders-mh
-                package: $(Pipeline.Workspace)/orders-api
+                package: $(Pipeline.Workspace)/orders-api-web
