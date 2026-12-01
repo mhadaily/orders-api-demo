@@ -451,7 +451,32 @@ verify its commit before dispatching staging. The existing
 `orders-api-github.yml` and `github-environment-gate.example.yaml` are earlier
 comparison examples, not additional steps in this release flow.
 
-AKS uses a Deployment's pod-template rollout; rolling pod replacement alone
-does not implement a request-percentage canary. Container Apps uses active
-revisions and ingress weights. These are bounded comparisons, not deployments
-implemented by the App Service script.
+### AKS
+
+Azure Kubernetes Service runs app instances in pods. A Deployment rolls out
+a changed pod template; rolling pod replacement alone does not implement a
+request-percentage canary. That needs separate traffic-routing controls.
+Keep the lifecycle responsibilities, but use Kubernetes deployment and
+validation operations instead of App Service slot commands.
+
+### Azure Container Apps
+
+Container Apps retains app versions as revisions. In multiple-revision mode,
+ingress weights can split HTTP traffic between active revisions. A revision
+and its ingress weight are different controls from a Kubernetes pod rollout
+or an App Service slot swap.
+
+### Azure Functions
+
+Functions runs event-triggered code. Check the hosting plan before assuming
+deployment slots are supported. HTTP traffic weights do not control
+queue-triggered work; validation must also account for the actual trigger
+and external side effects.
+
+These are bounded comparisons, not deployments implemented or executed by
+this App Service example. Hook names organize responsibilities; each target
+still needs its own real commands and validation.
+
+Sources: [AKS application concepts](https://learn.microsoft.com/en-us/azure/aks/concepts-clusters-workloads),
+[Container Apps traffic splitting](https://learn.microsoft.com/en-us/azure/container-apps/traffic-splitting),
+[Functions slots](https://learn.microsoft.com/en-us/azure/azure-functions/functions-deployment-slots).
