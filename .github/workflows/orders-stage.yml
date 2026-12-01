@@ -30,13 +30,9 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Stage and validate the selected candidate
-        working-directory: release-flow/module-03-staging-and-comparing-releases
         env:
-          POLICY_BASE64: ${{ secrets.ORDERS_POLICY_BASE64 }}
-          RECORD_BASE64: ${{ secrets.ORDERS_BASELINE_RECORD_BASE64 }}
-          PIPELINE_PAIR: ${{ runner.temp }}/orders-release-pair
-          PIPELINE_POLICY: ${{ runner.temp }}/orders-policy.md
-          RELEASE_RECORD: ${{ runner.temp }}/orders-record.json
+          PAIR_DIR: ${{ runner.temp }}/orders-release-pair
+          EXPECTED_SOURCE: ${{ github.sha }}
           RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
           APP_NAME: ${{ vars.APP_NAME }}
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
@@ -44,11 +40,6 @@ jobs:
           APPROVED_TARGET: ${{ vars.APPROVED_TARGET }}
         run: |
           set -euo pipefail
-          test -n "$POLICY_BASE64" && test -n "$RECORD_BASE64"
-          printf '%s' "$POLICY_BASE64" | base64 --decode > "$PIPELINE_POLICY"
-          printf '%s' "$RECORD_BASE64" | base64 --decode > "$RELEASE_RECORD"
-          bash scripts/prepare-pipeline-inputs.sh
-          bash scripts/01-check-runtime.sh
-          CONFIRM_MUTATION=yes bash scripts/21-stage-candidate.sh
-          bash scripts/22-validate-staging.sh
-          printf 'STAGING_VALIDATED_UTC=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          bash deploy/deploy.sh check-runtime
+          CONFIRM_MUTATION=yes bash deploy/deploy.sh stage
+          bash deploy/deploy.sh validate-staging

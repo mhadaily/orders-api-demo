@@ -1,9 +1,0 @@
-// Query C - emitted-records check (raw rows). Workspace table and column names.
-// Placeholders: <WINDOW_START_UTC>, <WINDOW_END_UTC>, <ACTUAL_APP_ROLE_NAME>.
-// Fill them with scripts/render_queries.py or by hand. Status: UNEXECUTED.
-AppRequests
-| where TimeGenerated between (datetime(<WINDOW_START_UTC>) .. datetime(<WINDOW_END_UTC>))
-| where AppRoleName == "<ACTUAL_APP_ROLE_NAME>"
-| project TimeGenerated, Name, ResultCode, Success, ItemCount, AppVersion,
-          ReleaseProperty = tostring(Properties["releaseId"])
-| take 20
