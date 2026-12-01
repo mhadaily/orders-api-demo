@@ -49,6 +49,8 @@ stages:
                     APP_NAME: ${{ parameters.appName }}
                     PRODUCTION_URL: ${{ parameters.productionUrl }}
                     STAGING_URL: ${{ parameters.stagingUrl }}
+                    POLL_TRIES: '40'   # App Service cold start after a deploy can exceed 3 minutes
+                    POLL_SLEEP: '10'
                     APPROVED_TARGET: ${{ parameters.approvedTarget }}
                     REVIEW_APPROVERS: ${{ parameters.reviewApprovers }}
 
@@ -102,4 +104,6 @@ stages:
                     APP_NAME: ${{ parameters.appName }}
                     PRODUCTION_URL: ${{ parameters.productionUrl }}
                     STAGING_URL: ${{ parameters.stagingUrl }}
+                    POLL_TRIES: '40'   # App Service cold start after a deploy can exceed 3 minutes
+                    POLL_SLEEP: '10'
                     APPROVED_TARGET: ${{ parameters.approvedTarget }}
