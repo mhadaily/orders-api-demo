@@ -3,8 +3,23 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <Deterministic>true</Deterministic>
   </PropertyGroup>
+  <!--
+    Release variant. Default is the baseline rules. The candidate release is a
+    separate compile (-p:ReleaseVariant=candidate) so the two binaries differ
+    and /release/build fingerprints can tell them apart.
+  -->
+  <PropertyGroup Condition="'$(ReleaseVariant)' == 'candidate'">
+    <DefineConstants>$(DefineConstants);CANDIDATE_RULES</DefineConstants>
+  </PropertyGroup>
+  <Target Name="ValidateReleaseVariant" BeforeTargets="CoreCompile" Condition="'$(ReleaseVariant)' != '' AND '$(ReleaseVariant)' != 'baseline' AND '$(ReleaseVariant)' != 'candidate'">
+    <Error Text="ReleaseVariant must be 'baseline' or 'candidate' (got '$(ReleaseVariant)')." />
+  </Target>
   <ItemGroup>
     <ProjectReference Include="../Orders.Contracts/Orders.Contracts.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.OpenTelemetry" Version="1.2.0" />
   </ItemGroup>
 </Project>

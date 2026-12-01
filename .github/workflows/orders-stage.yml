@@ -1,0 +1,54 @@
+name: Orders staging alternative
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Run ID of the Orders release-pair build on this commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    environment: gmb-orders-staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: orders-release-pair
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/orders-release-pair
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Stage and validate the selected candidate
+        working-directory: release-flow/module-03-staging-and-comparing-releases
+        env:
+          POLICY_BASE64: ${{ secrets.ORDERS_POLICY_BASE64 }}
+          RECORD_BASE64: ${{ secrets.ORDERS_BASELINE_RECORD_BASE64 }}
+          PIPELINE_PAIR: ${{ runner.temp }}/orders-release-pair
+          PIPELINE_POLICY: ${{ runner.temp }}/orders-policy.md
+          RELEASE_RECORD: ${{ runner.temp }}/orders-record.json
+          RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+          APP_NAME: ${{ vars.APP_NAME }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          STAGING_URL: ${{ vars.STAGING_URL }}
+          APPROVED_TARGET: ${{ vars.APPROVED_TARGET }}
+        run: |
+          set -euo pipefail
+          test -n "$POLICY_BASE64" && test -n "$RECORD_BASE64"
+          printf '%s' "$POLICY_BASE64" | base64 --decode > "$PIPELINE_POLICY"
+          printf '%s' "$RECORD_BASE64" | base64 --decode > "$RELEASE_RECORD"
+          bash scripts/prepare-pipeline-inputs.sh
+          bash scripts/01-check-runtime.sh
+          CONFIRM_MUTATION=yes bash scripts/21-stage-candidate.sh
+          bash scripts/22-validate-staging.sh
+          printf 'STAGING_VALIDATED_UTC=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
