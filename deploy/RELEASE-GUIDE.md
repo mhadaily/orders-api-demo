@@ -242,15 +242,30 @@ is documented in [README.md](README.md) and needs separate owner approval.
 
 Open `orders-stage` and its **Run pipeline** pane. Supply the selected build's
 project/definition/run, service connection, target, both URLs and approved
-target string. Use the build's actual source revision, not a newer branch tip.
-The CLI can select that exact commit:
+target string. Two different commits are involved, and you set both once here:
+
+- `ARTIFACT_SOURCE` (from step 1) is the source the retained pair was built from. It is passed as
+  `releaseSourceCommit`, so the script still verifies the pair's `source-commit.txt`, ZIP digests and running
+  build reports against it.
+- `CONTROL_SOURCE` is the reviewed `main` commit that contains the pipeline YAML you intend to run. It must be
+  the revision with the separate lifecycle hooks (`preDeploy`, `deploy`, `routeTraffic`, `postRouteTraffic`,
+  `on:`) described above; an older commit would silently run the earlier single-`deploy`-hook layout. Take it
+  from Azure Repos (the merged commit that introduced the hooks, or a later reviewed one) and use the same
+  value in section 4. Do not replace it with `ARTIFACT_SOURCE` when the retained pair is older than the hooks.
+
+```bash
+export CONTROL_SOURCE="ACTUAL_REVIEWED_HOOK_PIPELINE_COMMIT"
+```
+
+The CLI selects the control commit and passes the artifact source separately:
 
 ```bash
 az pipelines run --name orders-stage --branch main \
-  --commit-id "$ARTIFACT_SOURCE" \
+  --commit-id "$CONTROL_SOURCE" \
   --parameters serviceConnection="$SERVICE_CONNECTION" \
     buildProject="$AZURE_DEVOPS_EXT_PROJECT" \
     buildDefinition="$BUILD_DEFINITION" buildRun="$BUILD_RUN" \
+    releaseSourceCommit="$ARTIFACT_SOURCE" \
     resourceGroup="$RESOURCE_GROUP" appName="$APP_NAME" \
     productionUrl="$PRODUCTION_URL" stagingUrl="$STAGING_URL" \
     approvedTarget="$APPROVED_TARGET"
@@ -283,11 +298,11 @@ does not restore databases, messages or slot-sticky setting values.
 
 ## 4. Queue exposure and promotion
 
-Select an independent reviewer and the release-control source to run:
+Select an independent reviewer. The release-control source is the same `CONTROL_SOURCE` you set in
+section 2; do not redefine it:
 
 ```bash
 export REVIEW_APPROVERS="YOUR_AUTHORIZED_INDEPENDENT_REVIEWER"
-export CONTROL_SOURCE="ACTUAL_REVIEWED_PIPELINE_COMMIT"
 ```
 
 ```bash
