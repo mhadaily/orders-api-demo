@@ -1,0 +1,19 @@
+# GitHub Actions alternative: environment protection gate (example only)
+
+name: orders-release-gate-example
+on: workflow_dispatch
+
+permissions:
+  contents: read
+  id-token: write  
+
+concurrency:
+  group: orders-production-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: gmb-orders-production
+    steps:
+      - run: echo "Placeholder - Azure login and slot steps are intentionally not supplied"
