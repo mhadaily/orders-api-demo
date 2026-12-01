@@ -168,6 +168,12 @@ client cookies are separate concerns:
 az webapp traffic-routing show -g "$RESOURCE_GROUP" -n "$APP_NAME"
 ```
 
+If a rule is active, an ordinary request to the production host may be served by staging, so a production marker
+read can show the candidate without the production slot having changed. The deployment script's guards read the
+production slot directly with the `x-ms-routing-name=self` cookie; do the same for a manual direct read
+(`curl -fsS --max-time 30 -H 'Cookie: x-ms-routing-name=self' "$PRODUCTION_URL/release"`). The 100-request sample
+deliberately sends no cookie, because it measures what ordinary requests receive.
+
 Read each release directly:
 
 ```bash

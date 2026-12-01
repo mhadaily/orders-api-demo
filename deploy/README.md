@@ -29,6 +29,16 @@ If cleanup fails or cannot be verified it prints a manual-containment instructio
 Routing output that is not a recognised list is
 treated as unreadable: `promote` always stops on it, and a readable live rule needs `LIVE_RULE_REVIEWED=yes`.
 
+Direct-slot probe versus ordinary routed request: while a percentage rule is live, a plain request to the
+production hostname can be served by the staging slot (that is what the allocation does). The identity, build,
+health and business guards in `check-promote`, `promote`, `check-route`, `expose`, `sample` (its preflight) and
+validation therefore send App Service's `x-ms-routing-name=self` cookie to the production host, which selects the
+production slot, so they test the slot they name. The staging host needs no cookie. The 100 sample requests are the
+opposite on purpose: ordinary requests with no cookie, no cookie jar and no retry-until-green. The pin does not clear or
+weaken anything: a production slot that really runs the candidate, or the wrong build, is still refused, and a live
+rule still needs `LIVE_RULE_REVIEWED=yes`. Known warning: an active rule can make an unpinned manual check look like
+a candidate in production; use the cookie (`curl -H 'Cookie: x-ms-routing-name=self' ...`) for a direct read.
+
 Seed and rollback (explicit, one action each, never retried; they poll read-only afterwards):
 `CONFIRM_MUTATION=yes SEED_APPROVAL=<ref> bash deploy/deploy.sh seed-baseline production|staging` and
 `CONFIRM_MUTATION=yes ROLLBACK_APPROVAL=<ref> bash deploy/deploy.sh rollback`. Approval references are typed

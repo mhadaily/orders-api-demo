@@ -61,9 +61,14 @@ verify_pair() { # zip digests match manifests; pair built from EXPECTED_SOURCE
   echo "pair verified: both zips match their manifests; source $EXPECTED_SOURCE"
 }
 
+# Direct-slot probe. While a percentage rule is live, an ordinary request to the production hostname may be served by the
+# staging slot. Identity, build, health and business guards must test the slot they name, so requests to the production
+# host carry App Service's documented x-ms-routing-name=self cookie (selects the production slot). The staging host
+# needs no cookie. sample_run deliberately does NOT use request(): its requests stay ordinary, unpinned user-like requests.
 request() { # <url> [curl options]: diagnostic bound, not a latency acceptance threshold
-  local url="$1" out rc; shift
-  if out="$(curl -q --silent --show-error --max-time 30 "$@" "$url")"; then
+  local url="$1" out rc pin=(); shift
+  case "$url" in "$PRODUCTION_URL"|"$PRODUCTION_URL"/*) pin=(-H 'Cookie: x-ms-routing-name=self') ;; esac
+  if out="$(curl -q --silent --show-error --max-time 30 ${pin[@]+"${pin[@]}"} "$@" "$url")"; then
     printf '%s' "$out"
   else
     rc=$?

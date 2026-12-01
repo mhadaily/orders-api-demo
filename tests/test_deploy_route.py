@@ -61,6 +61,12 @@ elif tool == "curl":
     save()
     url = args[-1]
     variant = "candidate" if "orders-staging." in url else "baseline"
+    pinned = any("x-ms-routing-name=self" in a for a in args)
+    # Live-rule simulation: an unpinned, non-sampling request to the production host is served by staging.
+    if (os.environ.get("TEST_LIVE_RULE_SERVES_CANDIDATE") == "1" and state["allocation"]
+            and "orders-staging." not in url and not pinned
+            and not (url.endswith("/release") and "-w" in args)):
+        variant = "candidate"
     if os.environ.get("TEST_STAGING_BASELINE") == "1" and "orders-staging." in url:
         variant = "baseline"
     if os.environ.get("TEST_AFTER_SWAP") == "1":
@@ -360,6 +366,45 @@ class RouteTests(unittest.TestCase):
         result, state = self.run_route(command="clear-routing", allocation=10, CONFIRM_MUTATION="")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(state["clears"], 0)
+
+    def live_rule(self, command, scenario="active-route", **kw):
+        return self.run_route(scenario, command=command, LIVE_RULE_REVIEWED="yes",
+                              TEST_LIVE_RULE_SERVES_CANDIDATE="1", **kw)
+
+    def test_production_guards_are_pinned_to_the_production_slot_under_a_live_rule(self):
+        for command in ("check-promote", "promote"):
+            result, state = self.live_rule(command)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            prod = [c for c in state["httpCalls"] if c[-1].startswith("https://orders.example.test")]
+            self.assertTrue(prod)
+            for call in prod:
+                self.assertIn("Cookie: x-ms-routing-name=self", call, call)
+            stg = [c for c in state["httpCalls"] if "orders-staging." in c[-1]]
+            self.assertTrue(stg)
+            for call in stg:
+                self.assertFalse(any("x-ms-routing-name" in a for a in call), call)
+        self.assertEqual(state["swaps"], 1)
+
+    def test_direct_probe_still_rejects_actual_candidate_or_wrong_build_in_production(self):
+        # production slot genuinely running the candidate (after a swap): the pinned probe must refuse
+        result, state = self.live_rule("check-promote", TEST_AFTER_SWAP="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(state["swaps"], 0)
+        result, state = self.live_rule("promote", scenario="wrong-build")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(state["swaps"], 0)
+
+    def test_sample_preflight_is_pinned_but_the_samples_stay_unbiased(self):
+        result, state = self.run_route("success", command="sample", allocation=10,
+                                       TEST_LIVE_RULE_SERVES_CANDIDATE="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(state["samples"], 100)
+        for call in state["sampleArgs"]:
+            self.assertFalse(any("x-ms-routing-name" in a or a in ("-b", "-c", "--cookie", "--cookie-jar") for a in call), call)
+        pre = [c for c in state["httpCalls"] if c[-1] == "https://orders.example.test/release" and "-w" not in c]
+        self.assertTrue(pre)
+        for call in pre:
+            self.assertIn("Cookie: x-ms-routing-name=self", call)
 
     def test_promote_still_needs_review_of_a_live_rule(self):
         result, state = self.run_route(command="promote", allocation=10)
