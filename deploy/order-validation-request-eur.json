@@ -1,0 +1,17 @@
+{
+  "orderId": "VALIDATE-ONLY-0002",
+  "customerId": "CUST-DEMO",
+  "currency": "EUR",
+  "lines": [
+    {
+      "sku": "SKU-DEMO-1",
+      "quantity": 2,
+      "unitPrice": 9.5
+    },
+    {
+      "sku": "SKU-DEMO-2",
+      "quantity": 1,
+      "unitPrice": 5
+    }
+  ]
+}

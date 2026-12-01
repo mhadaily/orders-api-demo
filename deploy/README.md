@@ -152,3 +152,7 @@ Local regression checks (fake Azure/HTTP clients, no cloud changes):
 ```bash
 python3 -m unittest discover -s tests -p test_deploy_route.py -v
 ```
+
+## Module 4: validation signals
+
+See [VALIDATION-GUIDE.md](VALIDATION-GUIDE.md): isolated local baseline/seeded-defect exercise, emitted schema, and `queries/validation-*.kql`. Its thresholds are illustrative exercise criteria, not an owner policy.

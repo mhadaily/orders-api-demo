@@ -1,0 +1,21 @@
+// Module 4 - operations: readiness versus the business operation, per release.
+// Shows that GET /health/ready can be 200 while a VALID order of one currency is rejected.
+// Placeholders: <WINDOW_START_UTC>, <WINDOW_END_UTC>, <RELEASE_IDS>, <IDENTITY_KEY>.
+let WindowStart = datetime(<WINDOW_START_UTC>);
+let WindowEnd = datetime(<WINDOW_END_UTC>);
+let Releases = dynamic(<RELEASE_IDS>);
+let IdentityKey = "<IDENTITY_KEY>";
+requests
+| where timestamp >= WindowStart and timestamp < WindowEnd
+| where cloud_RoleName == "gmb-orders-api"
+| extend ReleaseId = iff(isempty(tostring(customDimensions[IdentityKey])), "(missing identity)", tostring(customDimensions[IdentityKey]))
+| where array_length(Releases) == 0 or ReleaseId in (Releases) or ReleaseId == "(missing identity)"
+| extend Path = tostring(parse_url(url).Path), Currency = tostring(customDimensions.orderCurrency)
+| where Path in ("/health/ready", "/orders/validate")
+| extend Signal = case(Path == "/health/ready", "readiness",
+                       Currency == "", "validate-no-currency",
+                       strcat("valid-order-", Currency))
+| summarize Requests = sum(itemCount), Failures = sumif(itemCount, success == false),
+            ResultCodes = strcat_array(make_set(resultCode), ",")
+  by ReleaseId, Signal
+| order by ReleaseId asc, Signal asc

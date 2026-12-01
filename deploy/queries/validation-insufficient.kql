@@ -1,0 +1,33 @@
+// Module 4 - why a release is (or is not) insufficient: one row per evidence-quality check.
+// Long form of the checks inside validation-comparison.kql so each can be read alone.
+// A failed check means INSUFFICIENT evidence, never green. Criteria are ILLUSTRATIVE exercise values.
+// Placeholders: <WINDOW_START_UTC>, <WINDOW_END_UTC>, <RELEASE_IDS>, <IDENTITY_KEY>,
+// <MIN_READINESS>, <MIN_PER_CURRENCY>, <MAX_AGE_MIN>.
+let WindowStart = datetime(<WINDOW_START_UTC>);
+let WindowEnd = datetime(<WINDOW_END_UTC>);
+let Releases = dynamic(<RELEASE_IDS>);
+let IdentityKey = "<IDENTITY_KEY>";
+let MinReadiness = <MIN_READINESS>;
+let MinPerCurrency = <MIN_PER_CURRENCY>;
+let MaxAgeMin = <MAX_AGE_MIN>;
+let QueryTime = now();
+let Per = requests
+| where timestamp >= WindowStart and timestamp < WindowEnd
+| where cloud_RoleName == "gmb-orders-api"
+| extend ReleaseId = iff(isempty(tostring(customDimensions[IdentityKey])), "(missing identity)", tostring(customDimensions[IdentityKey]))
+| where array_length(Releases) == 0 or ReleaseId in (Releases) or ReleaseId == "(missing identity)"
+| extend Path = tostring(parse_url(url).Path), Currency = tostring(customDimensions.orderCurrency)
+| summarize ReadyN = sumif(itemCount, Path == "/health/ready"),
+            UsdN = sumif(itemCount, Path == "/orders/validate" and Currency == "USD"),
+            EurN = sumif(itemCount, Path == "/orders/validate" and Currency == "EUR"),
+            SampledRecords = countif(itemCount != 1),
+            AgeMin = round(datetime_diff("second", QueryTime, max(timestamp)) / 60.0, 1)
+  by ReleaseId;
+union
+  (Per | project ReleaseId, Check = "identity present", Observed = tostring(ReleaseId != "(missing identity)"), Required = "true", Ok = ReleaseId != "(missing identity)"),
+  (Per | project ReleaseId, Check = "readiness count", Observed = tostring(ReadyN), Required = strcat(">= ", MinReadiness), Ok = ReadyN >= MinReadiness),
+  (Per | project ReleaseId, Check = "USD valid-order count", Observed = tostring(UsdN), Required = strcat(">= ", MinPerCurrency), Ok = UsdN >= MinPerCurrency),
+  (Per | project ReleaseId, Check = "EUR valid-order count", Observed = tostring(EurN), Required = strcat(">= ", MinPerCurrency), Ok = EurN >= MinPerCurrency),
+  (Per | project ReleaseId, Check = "sampled records", Observed = tostring(SampledRecords), Required = "0", Ok = SampledRecords == 0),
+  (Per | project ReleaseId, Check = "freshness (minutes)", Observed = tostring(AgeMin), Required = strcat("<= ", MaxAgeMin), Ok = AgeMin <= MaxAgeMin)
+| order by ReleaseId asc, Check asc

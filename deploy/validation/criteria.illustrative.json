@@ -1,0 +1,16 @@
+{
+  "status": "ILLUSTRATIVE isolated-exercise criteria",
+  "declaredAtUtc": "2026-12-01T23:54:01Z",
+  "provenance": "Written by the course author before the evaluated exercise run (run id m4-20261202b) and before any query was run against its records. An earlier smoke run (m4-20261202a) happened first; its window is excluded and it was not evaluated against these criteria.",
+  "notice": "These numbers are teaching values for the isolated local exercise only. They are NOT the owner-approved production policy, NOT a production SLO, and NOT a policy that existed before any earlier release exposure. The existing Module 3 validation-policy.md is not modified and has no telemetry minimum or freshness section. A real team must replace every value with its owner-approved one.",
+  "semanticRule": "A valid order must return HTTP 200 and valid:true (the saved Module 3 semantic criterion). Applied here to the isolated exercise pair, not retroactively to any earlier release.",
+  "criteria": {
+    "MIN_READINESS": 2,
+    "MIN_PER_CURRENCY": 3,
+    "MAX_AGE_MIN": 30,
+    "FULL_SAMPLING": "every record has itemCount == 1 (no sampled-out requests)",
+    "IDENTITY_KEY": "releaseId",
+    "ALLOWED_FAILURES_ON_VALID_ORDERS": 0
+  },
+  "classification": ["insufficient (evidence quality not met; never green)", "red (enough evidence, a valid order or readiness probe failed)", "green (enough evidence, no failures)"]
+}

@@ -17,3 +17,6 @@ validation-policy.md
 evidence/
 *.log
 .DS_Store
+
+# Local recording output (never commit)
+deploy/recording/

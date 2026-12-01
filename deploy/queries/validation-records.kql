@@ -1,0 +1,17 @@
+// Module 4 - emitted records, one row per request (Application Insights component Logs table `requests`).
+// Placeholders are replaced by deploy/validation/run_query.py (or by hand): <WINDOW_START_UTC>,
+// <WINDOW_END_UTC>, <RELEASE_IDS> (JSON list, e.g. ["a","b"]; [] = every release).
+// Emitted schema read here: timestamp, name, url, resultCode, success, itemCount,
+// cloud_RoleName, cloud_RoleInstance, application_Version, customDimensions.releaseId,
+// customDimensions.orderCurrency (set on POST /orders/validate only).
+let WindowStart = datetime(<WINDOW_START_UTC>);
+let WindowEnd = datetime(<WINDOW_END_UTC>);
+let Releases = dynamic(<RELEASE_IDS>);
+requests
+| where timestamp >= WindowStart and timestamp < WindowEnd
+| where cloud_RoleName == "gmb-orders-api"
+| extend ReleaseId = tostring(customDimensions.releaseId), OrderCurrency = tostring(customDimensions.orderCurrency)
+| where array_length(Releases) == 0 or ReleaseId in (Releases)
+| project timestamp, Path = tostring(parse_url(url).Path), resultCode, success, itemCount,
+          ReleaseId, ApplicationVersion = application_Version, OrderCurrency, cloud_RoleName, cloud_RoleInstance
+| order by ReleaseId asc, timestamp asc
