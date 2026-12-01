@@ -69,6 +69,7 @@ try: l=json.loads(sys.stdin.read())
 except ValueError: print("not JSON"); sys.exit(1)
 lf=l.get("files") if isinstance(l,dict) else None
 if l.get("release")!=want or not isinstance(lf,dict) or not m.get("files"): print("release/files missing"); sys.exit(1)
+if l.get("rules")!=sys.argv[2]: print("running rules %r, expected %r (stale process?)"%(l.get("rules"),sys.argv[2])); sys.exit(1)
 bad=[k for k in sorted(m["files"]) if lf.get(k)!=m["files"][k]]
 if bad: print("differs: "+", ".join(bad)); sys.exit(1)
 print("matches manifest (%d files)"%len(m["files"]))' "$PAIR_DIR/orders-$2.files.json" "$2"
@@ -101,6 +102,14 @@ sys.exit(1 if active else 0)'
 
 url_of() { if [ "$1" = production ]; then echo "$PRODUCTION_URL"; else echo "$STAGING_URL"; fi; }
 
+restart_site() { # [slot]: full stop/start so the running process loads the zip-deployed files (a plain restart left a stale process in run 65)
+  local s=()
+  [ -n "${1:-}" ] && s=(--slot "$1")
+  az webapp stop -g "$RESOURCE_GROUP" -n "$APP_NAME" "${s[@]}"
+  sleep 5
+  az webapp start -g "$RESOURCE_GROUP" -n "$APP_NAME" "${s[@]}"
+}
+
 wait_for() { # <url> <baseline|candidate> <label>: bounded READ-ONLY polling after a deploy or swap; never redeploys
   local m="orders-$2" ok="" i
   for i in $(seq 1 "${POLL_TRIES:-12}"); do
@@ -128,6 +137,7 @@ case "$cmd" in
     need_marker "$PRODUCTION_URL" "$BASE" production; staging_gate   # re-read right before the mutation
     echo "deploy started $(utc)"
     az webapp deploy -g "$RESOURCE_GROUP" -n "$APP_NAME" --slot staging --src-path "$PAIR_DIR/orders-candidate.zip" --type zip
+    restart_site staging
     wait_for "$STAGING_URL" candidate staging
     need_marker "$PRODUCTION_URL" "$BASE" production; echo "CANDIDATE_STAGED_UTC=$(utc)" ;;
   validate-staging)
@@ -183,6 +193,7 @@ case "$cmd" in
     echo "seed started $(utc) target=$RESOURCE_GROUP/$APP_NAME/$t approval=$SEED_APPROVAL"
     if [ "$t" = production ]; then az webapp deploy -g "$RESOURCE_GROUP" -n "$APP_NAME" --src-path "$PAIR_DIR/orders-baseline.zip" --type zip
     else az webapp deploy -g "$RESOURCE_GROUP" -n "$APP_NAME" --slot staging --src-path "$PAIR_DIR/orders-baseline.zip" --type zip; fi
+    if [ "$t" = production ]; then restart_site; else restart_site staging; fi
     wait_for "$u" baseline "$t"; validate_site "$u" "$BASE"
     echo "BASELINE_SEEDED_UTC=$(utc) target=$t" ;;
   rollback)
