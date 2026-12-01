@@ -7,7 +7,7 @@ sample of production traffic, promotes by slot swap and verifies production. The
 
 Pipelines: `ci/orders-stage.pipeline.yml` and `ci/orders-promote.pipeline.yml` (Azure Pipelines; the
 `gmb-orders-staging` and `gmb-orders-production` environments hold approvals), and
-`.github/workflows/orders-stage.yml` (staging only). Not yet run in Azure DevOps or GitHub.
+`.github/workflows/orders-stage.yml` (staging only). `azure-pipelines.yml` (orders-api-ci) also builds the pair and, with `deployStaging=true`, stages its candidate through the same script.
 
 Safety checks: both slots must report the required stack (`DOTNETCORE|10.0` by default; the script
 never changes it); both ZIPs must match their manifests and the pair's `source-commit.txt` must equal
@@ -38,4 +38,4 @@ Manual use: set `RESOURCE_GROUP APP_NAME PRODUCTION_URL STAGING_URL APPROVED_TAR
 `bash deploy/deploy.sh <check-runtime|stage|validate-staging|route|promote|verify-production>`.
 
 Telemetry needs `APPLICATIONINSIGHTS_CONNECTION_STRING` on each slot; without it telemetry is off.
-The existing Azure DevOps CI restored and built the app successfully; the release pipelines are not yet service-validated.
+Run evidence (pipeline run IDs, endpoint markers, telemetry queries) is recorded in `deploy/RUNS.md`.

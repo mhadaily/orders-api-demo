@@ -26,6 +26,14 @@ stages:
         SOURCE_REVISION: $(Build.SourceVersion)
     - publish: out/web
       artifact: orders-api-web
+    # Immutable baseline/candidate pair (ZIPs + SHA-256 manifests + source commit).
+    # This is what the staging stage and the orders-stage/orders-promote pipelines deploy.
+    - bash: bash ci/build-release-pair.sh "$(Build.ArtifactStagingDirectory)/orders-release-pair"
+      displayName: Build the release pair
+      env:
+        SOURCE_REVISION: $(Build.SourceVersion)
+    - publish: $(Build.ArtifactStagingDirectory)/orders-release-pair
+      artifact: orders-release-pair
     # Module 1 never enables this branch. It is shown so the opt-in is visible.
     - ${{ if eq(parameters.publishPackages, true) }}:
       - task: NuGetAuthenticate@1
