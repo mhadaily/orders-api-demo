@@ -6,6 +6,9 @@ parameters:
   - { name: buildProject, type: string }
   - { name: buildDefinition, type: string }
   - { name: buildRun, type: string }
+  - name: releaseSourceCommit
+    type: string
+    default: ''
   - { name: resourceGroup, type: string }
   - { name: appName, type: string }
   - { name: productionUrl, type: string }
@@ -20,7 +23,7 @@ stages:
   - stage: LimitedExposure
     jobs:
       - deployment: RouteSample
-        environment: gmb-orders-staging
+        environment: gmb-orders-production
         strategy:
           runOnce:
             deploy:
@@ -44,7 +47,7 @@ stages:
                       CONFIRM_MUTATION=yes PERCENT=10 SAMPLES=20 bash deploy/deploy.sh route
                   env:
                     PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
-                    EXPECTED_SOURCE: $(Build.SourceVersion)
+                    EXPECTED_SOURCE: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
                     RESOURCE_GROUP: ${{ parameters.resourceGroup }}
                     APP_NAME: ${{ parameters.appName }}
                     PRODUCTION_URL: ${{ parameters.productionUrl }}
@@ -99,7 +102,7 @@ stages:
                       CONFIRM_MUTATION=yes bash deploy/deploy.sh verify-production
                   env:
                     PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
-                    EXPECTED_SOURCE: $(Build.SourceVersion)
+                    EXPECTED_SOURCE: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
                     RESOURCE_GROUP: ${{ parameters.resourceGroup }}
                     APP_NAME: ${{ parameters.appName }}
                     PRODUCTION_URL: ${{ parameters.productionUrl }}
