@@ -14,11 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXED = (2026, 1, 1, 0, 0, 0)
 
 
-def entry_time():
-    """Zip entry time = commit time of HEAD (deterministic per commit). A constant time made
-    App Service zip deploy skip same-size files (same mtime) when redeploying a new build."""
+def entry_time(variant):
+    """Zip entry time = commit time of HEAD (+2s for the candidate): deterministic, but different
+    per commit and per variant. App Service zip deploy skips files whose size and mtime are
+    unchanged, so identical times let a same-size candidate DLL silently keep the baseline DLL."""
     try:
-        ct = int(subprocess.run(["git", "log", "-1", "--format=%ct", "HEAD"], cwd=ROOT, check=True,
+        ct = (2 if variant == "candidate" else 0) + int(subprocess.run(["git", "log", "-1", "--format=%ct", "HEAD"], cwd=ROOT, check=True,
                                 capture_output=True, text=True).stdout.strip())
         t = time.gmtime(ct)
         return (t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec - t.tm_sec % 2)
@@ -44,10 +45,10 @@ def main() -> int:
         print("STOP: already exists, inspect before retry: " + ", ".join(existing), file=sys.stderr)
         return 2
     out.mkdir(parents=True, exist_ok=True)
-    ZIP_TIME = entry_time()
     project = ROOT / "src/Orders.Api/Orders.Api.csproj"
     for variant in VARIANTS:
         marker = f"orders-{variant}"
+        ZIP_TIME = entry_time(variant)
         with tempfile.TemporaryDirectory(prefix="orders-pair-") as tmp:
             stage = Path(tmp)
             props = [f"-p:ReleaseVariant={variant}", "-p:ContinuousIntegrationBuild=true",
