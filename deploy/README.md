@@ -38,4 +38,4 @@ Manual use: set `RESOURCE_GROUP APP_NAME PRODUCTION_URL STAGING_URL APPROVED_TAR
 `bash deploy/deploy.sh <check-runtime|stage|validate-staging|route|promote|verify-production>`.
 
 Telemetry needs `APPLICATIONINSIGHTS_CONNECTION_STRING` on each slot; without it telemetry is off.
-Run evidence (pipeline run IDs, endpoint markers, telemetry queries) is recorded in `deploy/RUNS.md`.
+Run evidence (pipeline run IDs, endpoint markers, telemetry queries) is recorded in [`deploy/RUNS.md` on the recording-evidence branch](https://dev.azure.com/globomantics-devops/globomantics-orders/_git/orders-api?path=/deploy/RUNS.md&version=GBrecording-evidence) (kept off `main` so documentation changes do not alter the built artifacts).
