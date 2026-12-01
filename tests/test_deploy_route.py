@@ -101,7 +101,7 @@ else:
 
 
 class RouteTests(unittest.TestCase):
-    def run_route(self, scenario="success", command="route", allocation=None, **overrides):
+    def run_route(self, scenario="success", command="route", allocation=None, ownership=None, **overrides):
         with tempfile.TemporaryDirectory(prefix="orders-route-test-") as temp:
             folder = Path(temp)
             binaries = folder / "bin"
@@ -136,6 +136,23 @@ class RouteTests(unittest.TestCase):
                        CONFIRM_MUTATION="yes")
             env.pop("SAMPLES", None)
             env.pop("PERCENT", None)
+            # a fresh hook inherits no variables: nothing about ownership unless evidence is supplied
+            for name in ("ROUTE_SET_BY_THIS_RUN", "ROUTE_OWNERSHIP_FILE", "BUILD_BUILDID"):
+                env.pop(name, None)
+            if ownership:
+                evidence = folder / "orders-route-ownership" / "route-ownership.json"
+                env.update(BUILD_BUILDID="77", ROUTE_OWNERSHIP_FILE=str(evidence))
+                if ownership != "missing":
+                    evidence.parent.mkdir()
+                    doc = {"schema": "orders-route-ownership.v1", "runId": "77",
+                           "target": "rg-orders-test/orders-test", "percent": 10, "utc": "x"}
+                    if ownership == "wrong-run":
+                        doc["runId"] = "76"
+                    elif ownership == "wrong-target":
+                        doc["target"] = "rg-other/orders-test"
+                    elif ownership == "wrong-schema":
+                        doc["schema"] = "other"
+                    evidence.write_text("{not json" if ownership == "malformed" else json.dumps(doc))
             env.update(overrides)
             result = subprocess.run(
                 ["bash", str(ROOT / "deploy/deploy.sh"), command],
@@ -260,37 +277,73 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(self.mutations(state), (0, 0, 0, 0))
 
     def test_sample_observes_an_existing_rule_without_setting_one(self):
-        result, state = self.run_route(command="sample", allocation=10,
-                                       ROUTE_SET_BY_THIS_RUN="yes")
+        result, state = self.run_route(command="sample", allocation=10, ownership="valid")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((state["sets"], state["clears"], state["samples"]), (0, 0, 100))
         self.assertEqual(state["sleeps"], [30] + [1] * 99)
         self.assertIn("RULE STILL LIVE", result.stdout)
 
-    def test_sample_failure_clears_only_a_rule_this_run_set(self):
+    def test_sample_failure_clears_only_with_valid_current_run_evidence(self):
         result, state = self.run_route("all-baseline", command="sample", allocation=10,
-                                       ROUTE_SET_BY_THIS_RUN="yes")
+                                       ownership="valid")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((state["clears"], state["allocation"]), (1, 0))
         self.assertIn("ROUTING_CONTAINED_UTC", result.stdout)
+
+    def test_fresh_sample_hook_without_valid_evidence_never_clears(self):
+        # no inherited variables; evidence absent, missing, from another run/target, malformed or wrong schema
+        for ownership in (None, "missing", "wrong-run", "wrong-target", "malformed", "wrong-schema"):
+            with self.subTest(ownership=ownership):
+                result, state = self.run_route("all-baseline", command="sample", allocation=10,
+                                               ownership=ownership,
+                                               CONFIRM_MUTATION="", APPROVED_TARGET="")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((state["clears"], state["allocation"]), (0, 10))
+                self.assertIn("ROUTING NOT CHANGED", result.stderr)
+                self.assertIn("No valid ownership evidence", result.stdout)
+
+    def test_old_ambient_variable_no_longer_grants_cleanup(self):
         result, state = self.run_route("all-baseline", command="sample", allocation=10,
-                                       ROUTE_SET_BY_THIS_RUN="$(routeSetByThisRun)")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((state["clears"], state["allocation"]), (0, 10))
-        self.assertIn("ROUTING NOT CHANGED", result.stderr)
-        result, state = self.run_route("all-baseline", command="sample", allocation=10,
-                                       CONFIRM_MUTATION="", APPROVED_TARGET="")
+                                       ROUTE_SET_BY_THIS_RUN="yes")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((state["clears"], state["allocation"]), (0, 10))
 
+    def test_expose_writes_evidence_that_a_fresh_sample_hook_can_use(self):
+        with tempfile.TemporaryDirectory(prefix="orders-ownership-") as outer:
+            evidence = str(Path(outer) / "handoff" / "route-ownership.json")
+            result, state = self.run_route(command="expose", BUILD_BUILDID="77",
+                                           ROUTE_OWNERSHIP_FILE=evidence)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("ROUTE_OWNERSHIP_RECORDED", result.stdout)
+            doc = json.loads(Path(evidence).read_text())
+            self.assertEqual((doc["runId"], doc["target"], doc["percent"]),
+                             ("77", "rg-orders-test/orders-test", 10))
+            # a different, fresh process: only the downloaded file crosses the hook boundary
+            result, state = self.run_route("all-baseline", command="sample", allocation=10,
+                                           BUILD_BUILDID="77", ROUTE_OWNERSHIP_FILE=evidence)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((state["clears"], state["allocation"]), (1, 0))
+            result, state = self.run_route("all-baseline", command="sample", allocation=10,
+                                           BUILD_BUILDID="78", ROUTE_OWNERSHIP_FILE=evidence)
+            self.assertEqual((state["clears"], state["allocation"]), (0, 10))
+
+    def test_expose_failure_before_the_rule_writes_no_evidence(self):
+        with tempfile.TemporaryDirectory(prefix="orders-ownership-") as outer:
+            evidence = Path(outer) / "route-ownership.json"
+            result, state = self.run_route(command="expose", allocation=10, BUILD_BUILDID="77",
+                                           ROUTE_OWNERSHIP_FILE=str(evidence))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(evidence.exists())
+            self.assertEqual((state["sets"], state["clears"], state["allocation"]), (0, 0, 10))
+
     def test_sample_without_a_rule_fails_without_clearing(self):
-        result, state = self.run_route(command="sample", allocation=0, ROUTE_SET_BY_THIS_RUN="yes")
+        result, state = self.run_route(command="sample", allocation=0, ownership="valid")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(state["samples"], 0)
 
     def test_sample_cleanup_failure_keeps_the_failure(self):
         result, state = self.run_route("cleanup-fails", command="sample", allocation=10,
-                                       ROUTE_SET_BY_THIS_RUN="yes")
+                                       ownership="valid")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((state["clears"], state["allocation"]), (1, 10))
         self.assertIn("CONTAINMENT REQUIRED", result.stderr)
@@ -361,6 +414,11 @@ class RouteTests(unittest.TestCase):
         self.assertIn("deploy.sh validate-staging", hooks["deploy"])
         self.assertNotIn("az webapp deploy", text)
         self.assertNotIn("CONFIRM_MUTATION", hooks["deploy"])
+        self.assertNotIn("setvariable", text)
+        self.assertNotIn("ROUTE_SET_BY_THIS_RUN", text)
+        self.assertIn("PublishPipelineArtifact@1", text)
+        self.assertIn("artifactName: orders-route-ownership", text)
+        self.assertIn("buildType: current", text)
         self.assertIn("ManualValidation@1", text)
         self.assertIn("allowApproversToApproveTheirOwnRuns: false", text)
         self.assertEqual(text.count("environment: gmb-orders-production"), 2)

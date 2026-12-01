@@ -65,8 +65,8 @@ these hooks.
 Azure requires a `deploy` hook, so `orders-promote` has one that deploys nothing: the candidate is already in the staging slot and the hook only confirms it read-only. Every hook checks
 out the repository and downloads the release pair for itself (a hook may run in a different workspace), and the
 pair's source, digests and running build reports are still verified. Handlers never roll back, retry or
-blindly clear routing: a rule is cleared automatically only by the step that set it (or when the exposure step
-recorded `routeSetByThisRun`), and a handler cannot tell whether a swap completed. Rollback stays a separate,
+blindly clear routing: a rule is cleared automatically only by the step that set it, or by the sampling hook when it downloads
+this run's `orders-route-ownership` artifact (written only after `expose` succeeded) and its run id and target match, and a handler cannot tell whether a swap completed. Rollback stays a separate,
 explicitly approved owner action. The `orders-stage` parameter `releaseSourceCommit` (default: this
 pipeline's commit) lets new control YAML stage a retained pair built from an older commit; the source check is
 unchanged. See [Lifecycle hooks in this implementation](README.md#lifecycle-hooks-in-this-implementation).

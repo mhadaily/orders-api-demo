@@ -95,9 +95,14 @@ The stage and promote deployment jobs use separate `runOnce` hooks, each doing o
 Azure requires a `deploy` hook in a `runOnce` deployment; in `orders-promote` it deploys nothing because the
 candidate was already staged by `orders-stage`. `on: failure` and `on: success` run `report-state` (read-only) and print who decides next. Nothing rolls back,
 retries or blindly clears routing: `expose` and `route` refuse a pre-existing rule; a failing `expose`/`route`
-clears only the rule that process set; `sample` clears on failure only when the exposure step recorded
-`ROUTE_SET_BY_THIS_RUN=yes` (a job variable, not inferred from state), otherwise it leaves routing alone and
-says so. `clear-routing` runs as its own step only after `promote` succeeded; a handler never infers swap
+clears only the rule that process set; `sample` clears on failure only with valid CURRENT-RUN ownership evidence: `expose` writes
+`route-ownership.json` (schema, run id, `RESOURCE_GROUP/APP_NAME`, percent) only after its rule is visible, a
+step publishes it as the `orders-route-ownership` pipeline artifact, and the `postRouteTraffic` hook downloads it
+into its own workspace. `sample` accepts it only if the run id equals `BUILD_BUILDID` and the target matches; a
+missing, malformed, other-run or other-target file (or no file) means read-only sampling that leaves routing alone and
+says so. Ambient variables are not used (hooks are not guaranteed to share a job). If publishing the evidence
+fails after `expose` succeeded, the rule is not auto-cleared; the failure handler reports it and an authorized
+operator contains it. `clear-routing` runs as its own step only after `promote` succeeded; a handler never infers swap
 completion. Every hook checks out the code and downloads the pair itself (hooks may use different workspaces);
 `downloadPair: false` is used only by the report handlers. The original `route` (check + expose + sample)
 and `verify-production` (clear + validate) commands remain for manual use. `orders-stage` also accepts

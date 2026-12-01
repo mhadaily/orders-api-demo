@@ -154,8 +154,26 @@ route_tail() { # read-only exposure preconditions: no rule yet, baseline in prod
   validate_site "$STAGING_URL" "$CAND"   # semantic readiness immediately before exposure
 }
 
-# Failure containment. Clears ONLY a rule this process (or an explicit ROUTE_SET_BY_THIS_RUN=yes from the pipeline step that
-# set it) created. Otherwise it reports and leaves routing alone: a handler cannot infer who created a rule.
+# Ownership evidence: expose writes $ROUTE_OWNERSHIP_FILE only after its rule is visible. A later hook (possibly a fresh
+# agent/workspace) must download that CURRENT-RUN artifact; it counts only if run id and target match this run.
+write_ownership() { # <percent>
+  [ -n "${ROUTE_OWNERSHIP_FILE:-}" ] || return 0
+  [ -n "${BUILD_BUILDID:-}" ] || die "BUILD_BUILDID is required to record route ownership"
+  mkdir -p "$(dirname "$ROUTE_OWNERSHIP_FILE")"
+  python3 -c 'import json,sys
+json.dump({"schema":"orders-route-ownership.v1","runId":sys.argv[1],"target":sys.argv[2],"percent":int(sys.argv[3]),"utc":sys.argv[4]},open(sys.argv[5],"w"))' \
+    "$BUILD_BUILDID" "$RESOURCE_GROUP/$APP_NAME" "$1" "$(utc)" "$ROUTE_OWNERSHIP_FILE"
+  echo "ROUTE_OWNERSHIP_RECORDED run=$BUILD_BUILDID target=$RESOURCE_GROUP/$APP_NAME"
+}
+ownership_valid() { # 0 only for well-formed evidence for THIS run and target
+  [ -n "${ROUTE_OWNERSHIP_FILE:-}" ] && [ -f "$ROUTE_OWNERSHIP_FILE" ] && [ -n "${BUILD_BUILDID:-}" ] || return 1
+  python3 -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: sys.exit(1)
+ok=isinstance(d,dict) and d.get("schema")=="orders-route-ownership.v1" and d.get("runId")==sys.argv[2] and d.get("target")==sys.argv[3]
+sys.exit(0 if ok else 1)' "$ROUTE_OWNERSHIP_FILE" "$BUILD_BUILDID" "${RESOURCE_GROUP:-}/${APP_NAME:-}" 2>/dev/null
+}
+# Failure containment. Clears ONLY a rule this process created or one backed by valid ownership evidence. Otherwise it reports and leaves routing alone: a handler cannot infer who created a rule.
 OWNS_RULE=no
 contain_failed_route() {
   local c=$?
@@ -235,10 +253,12 @@ case "$cmd" in
     az webapp traffic-routing set -g "$RESOURCE_GROUP" -n "$APP_NAME" --distribution staging="$P"
     rc=0; routing_state || rc=$?; [ "$rc" = 1 ] || die "the allocation was set but is not visible as an active readable rule (code $rc)"
     echo "ROUTE_CONFIGURED_UTC=$(utc): staging=$P; no traffic has been sampled yet"
+    write_ownership "$P"
     trap - EXIT ;;
   sample) # postRouteTraffic hook: observe the already-configured rule with fixed bounded sampling
-    # ROUTE_SET_BY_THIS_RUN=yes (from the pipeline step that set the rule) allows failure containment; otherwise read-only.
-    if [ "${ROUTE_SET_BY_THIS_RUN:-}" = yes ]; then load_inputs mutating; confirm "contain the allocation this run set if sampling fails"; OWNS_RULE=yes; else load_inputs; fi
+    # Failure containment needs valid CURRENT-RUN ownership evidence (the artifact written by expose); otherwise read-only.
+    if ownership_valid; then load_inputs mutating; confirm "contain the allocation this run set if sampling fails"; OWNS_RULE=yes
+    else load_inputs; echo "No valid ownership evidence for this run and target: sampling is read-only and will not clear routing"; fi
     arm_containment
     verify_pair; route_params
     rc=0; routing_state || rc=$?; [ "$rc" = 1 ] || die "no readable active routing rule to observe (code $rc)"

@@ -34,4 +34,5 @@ steps:
       POLL_SLEEP: '10'
       APPROVED_TARGET: ${{ parameters.approvedTarget }}
       REVIEW_APPROVERS: ${{ parameters.reviewApprovers }}
-      ROUTE_SET_BY_THIS_RUN: $(routeSetByThisRun)
+      BUILD_BUILDID: $(Build.BuildId)
+      ROUTE_OWNERSHIP_FILE: $(Pipeline.Workspace)/orders-route-ownership/route-ownership.json

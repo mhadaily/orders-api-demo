@@ -1,5 +1,6 @@
 # Promotion lifecycle hooks (every hook checks out and downloads for itself; any hook may run in a fresh workspace):
-#   LimitedExposure: preDeploy check-route -> deploy validate-staging (read-only) -> routeTraffic expose (sets the rule) -> postRouteTraffic sample (observes)
+#   LimitedExposure: preDeploy check-route -> deploy validate-staging (read-only) -> routeTraffic expose (sets the rule, then publishes
+#                    a current-run ownership artifact) -> postRouteTraffic sample (downloads it; clears on failure only with valid evidence)
 #   Production:      preDeploy check-promote -> deploy validate-staging (read-only) -> routeTraffic promote (swap), then clear-routing -> postRouteTraffic validate-production
 # The service requires a deploy hook; here it deploys NOTHING: it read-only confirms the candidate already staged by
 # orders-stage (validate-staging). Handlers only report; they never roll back.
@@ -95,8 +96,11 @@ stages:
                     approvedTarget: ${{ parameters.approvedTarget }}
                     expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
                     reviewApprovers: ${{ parameters.reviewApprovers }}
-                - bash: echo "##vso[task.setvariable variable=routeSetByThisRun]yes"
-                  displayName: Record that this run set the rule (job variable; only if the step above succeeded)
+                - task: PublishPipelineArtifact@1
+                  displayName: Publish this run's route-ownership evidence (only after expose succeeded)
+                  inputs:
+                    targetPath: $(Pipeline.Workspace)/orders-route-ownership
+                    artifactName: orders-route-ownership
             postRouteTraffic:
               steps:
                 - template: orders-release-inputs.steps.yml
@@ -104,6 +108,13 @@ stages:
                     buildProject: ${{ parameters.buildProject }}
                     buildDefinition: ${{ parameters.buildDefinition }}
                     buildRun: ${{ parameters.buildRun }}
+                - task: DownloadPipelineArtifact@2
+                  displayName: Download this run's route-ownership evidence (absent means read-only sampling)
+                  continueOnError: true
+                  inputs:
+                    buildType: current
+                    artifactName: orders-route-ownership
+                    targetPath: $(Pipeline.Workspace)/orders-route-ownership
                 - template: orders-deploy-step.yml
                   parameters:
                     displayName: Observe the fixed sample
