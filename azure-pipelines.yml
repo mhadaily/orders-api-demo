@@ -63,4 +63,6 @@ stages:
                 APP_NAME: gmb-orders-ps-mh-2026
                 PRODUCTION_URL: https://gmb-orders-ps-mh-2026.azurewebsites.net
                 STAGING_URL: https://gmb-orders-ps-mh-2026-staging.azurewebsites.net
+                POLL_TRIES: '40'   # App Service cold start after a deploy can exceed 3 minutes
+                POLL_SLEEP: '10'
                 APPROVED_TARGET: rg-ps-release-rollback/gmb-orders-ps-mh-2026
