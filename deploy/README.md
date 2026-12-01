@@ -23,8 +23,10 @@ values (pipeline parameter `approvedTarget`, GitHub variable `APPROVED_TARGET`).
 compares; it does not prove the owner approved the target. `stage` refuses a staging slot that is not a verified
 baseline (marker AND matching `/release/build`) unless `STAGING_OVERWRITE_APPROVAL=<reference>` is set, and always
 refuses to redeploy over an existing candidate. `route` re-verifies both build reports and the fixed order on
-staging first, fails if no sample returns the candidate or any returns an unknown marker, and prints a
-containment instruction on any failure after the rule is set. Routing output that is not a recognised list is
+staging first, fails if the fixed sample does not include both known releases or returns an unknown marker,
+and attempts to clear and verify routing on a route/sample failure without hiding the failure.
+If cleanup fails or cannot be verified it prints a manual-containment instruction.
+Routing output that is not a recognised list is
 treated as unreadable: `promote` always stops on it, and a readable live rule needs `LIVE_RULE_REVIEWED=yes`.
 
 Seed and rollback (explicit, one action each, never retried; they poll read-only afterwards):
@@ -53,3 +55,32 @@ correction, set it to that retained pair's exact source commit. The script still
 checks the selected artifact's source and digests, and both running build reports.
 Record the pipeline-code commit separately from the artifact-source commit.
 Do not rebuild or reseed a healthy pair merely to change its release controls.
+
+## Bounded exposure observation
+
+After setting 10% staging routing, the promote pipeline waits 30 seconds for
+propagation, then collects a fixed 100 marker requests, spaced one second
+apart, with a 180-second sampling deadline. The script's default is also 100;
+manual `SAMPLES` remains bounded to 1-200. Each request ignores local curl
+configuration and uses no cookie jar or forced-slot cookie. The sample always
+finishes its planned request count unless it errors or reaches the deadline;
+it never stops early or retries until a candidate happens to appear.
+
+At 10%, an ideal independent 20-request sample has about a 12% chance of
+missing the candidate entirely. A larger fixed sample reduces this sampling
+weakness; it does not guarantee App Service propagation or a particular
+ratio, and it does not prove business health. The actual sample boundaries
+and counts are logged. No candidate, no baseline, unknown markers or request
+failures still fail the job.
+
+On failure, cleanup preserves the nonzero job result even when clearing
+succeeds. On success, the rule stays active for the independent review.
+Rejection, timeout or hard cancellation can still require manual containment;
+an exit trap cannot guarantee cleanup after an agent is forcibly killed.
+Verify the actual current route before leaving the target unattended.
+
+Local regression checks (fake Azure/HTTP clients, no cloud changes):
+
+```bash
+python3 -m unittest discover -s tests -p test_deploy_route.py -v
+```

@@ -44,7 +44,7 @@ stages:
                       set -euo pipefail
                       [[ "$REVIEW_APPROVERS" =~ [^[:space:]] ]] || { echo "A named review approver is required before exposure" >&2; exit 1; }
                       bash deploy/deploy.sh validate-staging
-                      CONFIRM_MUTATION=yes PERCENT=10 SAMPLES=20 bash deploy/deploy.sh route
+                      CONFIRM_MUTATION=yes PERCENT=10 SAMPLES=100 bash deploy/deploy.sh route
                   env:
                     PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
                     EXPECTED_SOURCE: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}

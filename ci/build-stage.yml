@@ -14,6 +14,8 @@ stages:
       vmImage: ubuntu-24.04
     steps:
     - checkout: self
+    - bash: python3 -m unittest discover -s tests -p test_deploy_route.py -v
+      displayName: Check release routing and failure containment
     - task: UseDotNet@2
       inputs:
         packageType: sdk

@@ -145,24 +145,47 @@ case "$cmd" in
     echo "STAGING_VALIDATED_UTC=$(utc)" ;;
   route)
     load_inputs mutating; verify_pair; check_runtime; confirm "route a limited sample of production traffic to staging"
-    P="${PERCENT:-10}"; N="${SAMPLES:-20}"
+    P="${PERCENT:-10}"; N="${SAMPLES:-100}"
     [[ "$P" =~ ^[0-9]{1,2}$ ]] && [ "$P" -ge 1 ] && [ "$P" -le 50 ] || die "PERCENT must be 1-50"
     [[ "$N" =~ ^[0-9]{1,3}$ ]] && [ "$N" -ge 1 ] && [ "$N" -le 200 ] || die "SAMPLES must be 1-200"
     rc=0; routing_state || rc=$?; [ "$rc" = 0 ] || die "a routing rule is already live (1) or output unreadable (2): code $rc; review it first"
     need_marker "$PRODUCTION_URL" "$BASE" production; build_matches "$PRODUCTION_URL" baseline
     need_marker "$STAGING_URL" "$CAND" staging; build_matches "$STAGING_URL" candidate
     validate_site "$STAGING_URL" "$CAND"   # semantic readiness immediately before exposure
-    trap 'c=$?; [ "$c" = 0 ] || echo "CONTAINMENT REQUIRED: a failure happened after the routing rule was set. A traffic rule may be live. Run: az webapp traffic-routing clear -g $RESOURCE_GROUP -n $APP_NAME (authorized operator), then verify with: az webapp traffic-routing show" >&2' EXIT
+    contain_failed_route() {
+      local c=$?
+      trap - EXIT
+      if [ "$c" != 0 ]; then
+        echo "Route/sample failed; clearing temporary traffic allocation." >&2
+        if az webapp traffic-routing clear -g "$RESOURCE_GROUP" -n "$APP_NAME" && routing_state; then
+          echo "ROUTING_CONTAINED_UTC=$(utc): no positive automatic allocation"
+        else
+          echo "CONTAINMENT REQUIRED: cleanup failed or routing could not be verified. Run: az webapp traffic-routing clear -g $RESOURCE_GROUP -n $APP_NAME (authorized operator), then verify with: az webapp traffic-routing show" >&2
+        fi
+      fi
+      exit "$c"
+    }
+    trap contain_failed_route EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     az webapp traffic-routing set -g "$RESOURCE_GROUP" -n "$APP_NAME" --distribution staging="$P"
+    echo "ROUTE_CONFIGURED_UTC=$(utc): staging=$P; waiting 30 seconds before a fixed $N-request sample"
+    sleep 30
+    echo "SAMPLE_STARTED_UTC=$(utc): clean requests, no forced-slot cookie, 180-second sampling deadline"
+    deadline=$((SECONDS + 180))
     BODIES=""
     for i in $(seq 1 "$N"); do
-      out="$(curl -s --max-time 10 -w '\n%{http_code}' "$PRODUCTION_URL/release")" || die "transport error on sample $i"
+      [ "$SECONDS" -lt "$deadline" ] || die "sampling deadline reached before all $N requests completed"
+      out="$(curl -q -s --max-time 10 -H 'Cache-Control: no-cache' -w '\n%{http_code}' "$PRODUCTION_URL/release")" || die "transport error on sample $i"
       [ "${out##*$'\n'}" = 200 ] || die "sample $i was not HTTP 200"
       BODIES="$BODIES$(printf '%s' "${out%$'\n'*}" | tr -d '\r\n ')"$'\n'
+      [ "$i" = "$N" ] || sleep 1
     done
+    echo "SAMPLE_COMPLETED_UTC=$(utc)"
     printf '%s' "$BODIES" | sort | uniq -c
     nc="$(printf '%s' "$BODIES" | grep -cx "$CAND" || true)"; nb="$(printf '%s' "$BODIES" | grep -cx "$BASE" || true)"
     [ "$nc" -gt 0 ] || die "no sample returned $CAND; the exposure is not demonstrated"
+    [ "$nb" -gt 0 ] || die "no sample returned $BASE; the baseline control is not demonstrated"
     [ $((nc + nb)) = "$N" ] || die "some samples returned an unknown marker"
     echo "RULE STILL LIVE: staging=$P. Review telemetry; promotion or containment (az webapp traffic-routing clear) is the next decision. A small sample cannot show an exact ratio." ;;
   promote)

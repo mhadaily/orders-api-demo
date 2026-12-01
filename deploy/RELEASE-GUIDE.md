@@ -204,9 +204,17 @@ still verifies the selected pair's source, hashes and running build reports.
 Record both commits rather than pretending the artifact was rebuilt.
 
 The authorized human completes the production check **before** exposure.
-The task routes ten percent to staging and samples twenty clean `/release`
-requests. Read actual counts; they do not prove an exact ten-percent ratio or
-business health. The temporary rule remains active during human review.
+The task routes ten percent to staging, waits 30 seconds for propagation,
+then collects one fixed sample of 100 clean `/release` requests, spaced one
+second apart with a 180-second sampling deadline. It does not force requests
+to staging or retry until a candidate appears. Read actual counts; they do
+not prove an exact ten-percent ratio or business health. The temporary rule
+remains active during human review after a successful sample.
+
+A route/sample failure attempts to clear and verify routing while preserving
+the failed job result. If clearing fails or cannot be verified, the log keeps
+an explicit manual-containment warning. This cleanup is not a promotion or a
+substitute for the human decision.
 
 ## 5. Review and, only if justified, promote
 
@@ -248,8 +256,9 @@ both markers, routing verification and actual decisions.
 
 ## Stop, containment and recording
 
-Rejection, timeout or cancellation does not automatically clear traffic.
-An authorized operator must inspect and, if needed, clear it:
+Review rejection or timeout does not clear traffic. Hard cancellation can
+prevent the route task's failure cleanup from completing. An authorized
+operator must inspect and, if needed, clear it:
 
 ```bash
 az webapp traffic-routing clear -g "$RESOURCE_GROUP" -n "$APP_NAME"
