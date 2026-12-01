@@ -21,9 +21,13 @@ public sealed class BaselineRules : IReleaseRules
 }
 
 /// <summary>
-/// SEEDED DEFECT (teaching sample only). Rejects every order whose currency is
-/// not USD although the shared contract accepts any 3-letter uppercase code, so
-/// a valid EUR order is wrongly rejected while a USD smoke fixture still passes.
+/// Candidate release. Default build: adds a "currency is supported" check that
+/// accepts every 3-letter uppercase code the shared contract accepts, so USD and
+/// EUR orders both pass.
+/// Build with -p:SeededDefect=true (SEEDED_DEFECT) to reproduce the teaching
+/// defect: only USD is accepted, so a valid EUR order is wrongly rejected while
+/// a USD smoke fixture still passes. That build is for a separate failure and
+/// recovery scenario and must never be mixed with the healthy candidate.
 /// </summary>
 public sealed class CandidateRules : IReleaseRules
 {
@@ -32,7 +36,12 @@ public sealed class CandidateRules : IReleaseRules
     {
         var ok = order.ValueKind == JsonValueKind.Object
             && order.TryGetProperty("currency", out var c)
-            && c.ValueKind == JsonValueKind.String && c.GetString() == "USD";
+            && c.ValueKind == JsonValueKind.String
+#if SEEDED_DEFECT
+            && c.GetString() == "USD";
+#else
+            && c.GetString() is { Length: 3 } code && code.All(ch => ch is >= 'A' and <= 'Z');
+#endif
         yield return new CheckResult("currency is supported", ok);
     }
 }
