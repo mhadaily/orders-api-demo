@@ -84,14 +84,30 @@ Do not rebuild or reseed a healthy pair merely to change its release controls.
 
 ## Lifecycle hooks in this implementation
 
-The stage and promote deployment jobs currently put their script calls under
-`runOnce.deploy`. The other hooks (`preDeploy`, `routeTraffic`,
-`postRouteTraffic`, and `on: success/failure`) are optional. Here the script
-performs the prechecks, Azure operation and postchecks in sequence instead of
-exposing them as separate YAML hooks. Environment checks and the independent
-review still apply. This is valid YAML, but it does not demonstrate the
-separate-hook layout from the lifecycle reference. Hook consolidation did not
-cause the HTTP timeout described in [RUNS.md](RUNS.md).
+The stage and promote deployment jobs use separate `runOnce` hooks, each doing one duty:
+
+| Pipeline / stage | preDeploy | deploy | routeTraffic | postRouteTraffic |
+| --- | --- | --- | --- | --- |
+| `orders-stage` | `check-runtime`, `check-stage` (read-only) | `stage`, then `validate-staging` | none (no traffic change) | none |
+| `orders-promote` LimitedExposure | named reviewers; `check-route` (read-only) | `validate-staging` only: read-only confirmation, nothing deployed | `expose` (set the allocation only) | `sample` (fixed observation) |
+| `orders-promote` Production | `check-promote` (read-only) | `validate-staging` only: read-only confirmation, nothing deployed | `promote` (swap), then `clear-routing` | `validate-production` (read-only) |
+
+Azure requires a `deploy` hook in a `runOnce` deployment; in `orders-promote` it deploys nothing because the
+candidate was already staged by `orders-stage`. `on: failure` and `on: success` run `report-state` (read-only) and print who decides next. Nothing rolls back,
+retries or blindly clears routing: `expose` and `route` refuse a pre-existing rule; a failing `expose`/`route`
+clears only the rule that process set; `sample` clears on failure only when the exposure step recorded
+`ROUTE_SET_BY_THIS_RUN=yes` (a job variable, not inferred from state), otherwise it leaves routing alone and
+says so. `clear-routing` runs as its own step only after `promote` succeeded; a handler never infers swap
+completion. Every hook checks out the code and downloads the pair itself (hooks may use different workspaces);
+`downloadPair: false` is used only by the report handlers. The original `route` (check + expose + sample)
+and `verify-production` (clear + validate) commands remain for manual use. `orders-stage` also accepts
+`releaseSourceCommit` (default: this pipeline's commit) so new control YAML can stage a retained pair; pair
+source, digests and build reports are still verified.
+
+**Status:** this layout is covered by fake-client tests, build-only CI and the Azure YAML preview. It has not
+been executed against the live target. Stage run 69 and promote run 77 used the earlier single `runOnce.deploy`
+layout; they are historical evidence for that layout only. The hook change did not cause the timeout in
+[RUNS.md](RUNS.md).
 
 ## Bounded exposure observation
 

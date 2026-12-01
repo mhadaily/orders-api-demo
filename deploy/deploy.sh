@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Orders API slot deployment: check-runtime | stage | validate-staging | route | promote | verify-production | validate-production
 #                              | seed-baseline production|staging | rollback
+# Hook-sized commands used by the lifecycle-hook pipelines (each does ONE duty):
+#   check-stage | check-route | expose | sample | check-promote | clear-routing | report-state
+#   route = check-route + expose + sample in one process (kept for manual use); stage/promote/verify-production unchanged.
 # Inputs (environment): RESOURCE_GROUP APP_NAME PRODUCTION_URL STAGING_URL  PAIR_DIR (built release pair)
 #   EXPECTED_SOURCE (commit the pair must have been built from; pipelines always set it)
 #   Mutations (stage, route, promote, verify-production, seed-baseline, rollback) also need
@@ -130,19 +133,88 @@ wait_for() { # <url> <baseline|candidate> <label>: bounded READ-ONLY polling aft
   echo "$3 identity/build verified as $m (business validation is separate)"
 }
 
+staging_gate() { # staging must be a verified baseline; never redeploy over an existing candidate
+  local got; got="$(marker "$STAGING_URL" || true)"
+  [ "$got" != "$CAND" ] || die "staging already reports $CAND; refusing to redeploy over it. Owner review needed (to reset, use seed-baseline staging with its own approval)."
+  if [ "$got" = "$BASE" ] && build_matches "$STAGING_URL" baseline >/dev/null; then return 0; fi
+  [ -n "${STAGING_OVERWRITE_APPROVAL:-}" ] || die "staging is not a verified baseline (marker '${got:0:40}', build report did not match). A marker alone is not enough. Overwrite only with the owner's STAGING_OVERWRITE_APPROVAL=<reference> (a typed reference, not verified here)."
+  echo "staging overwrite approved by reference: $STAGING_OVERWRITE_APPROVAL"
+}
+
+route_params() {
+  P="${PERCENT:-10}"; N="${SAMPLES:-100}"
+  [[ "$P" =~ ^[0-9]{1,2}$ ]] && [ "$P" -ge 1 ] && [ "$P" -le 50 ] || die "PERCENT must be 1-50"
+  [[ "$N" =~ ^[0-9]{1,3}$ ]] && [ "$N" -ge 1 ] && [ "$N" -le 200 ] || die "SAMPLES must be 1-200"
+}
+
+route_tail() { # read-only exposure preconditions: no rule yet, baseline in production, validated candidate in staging
+  local rc=0; routing_state || rc=$?; [ "$rc" = 0 ] || die "a routing rule is already live (1) or output unreadable (2): code $rc; review it first"
+  need_marker "$PRODUCTION_URL" "$BASE" production; build_matches "$PRODUCTION_URL" baseline
+  need_marker "$STAGING_URL" "$CAND" staging; build_matches "$STAGING_URL" candidate
+  validate_site "$STAGING_URL" "$CAND"   # semantic readiness immediately before exposure
+}
+
+# Failure containment. Clears ONLY a rule this process (or an explicit ROUTE_SET_BY_THIS_RUN=yes from the pipeline step that
+# set it) created. Otherwise it reports and leaves routing alone: a handler cannot infer who created a rule.
+OWNS_RULE=no
+contain_failed_route() {
+  local c=$?
+  trap - EXIT
+  if [ "$c" != 0 ]; then
+    if [ "$OWNS_RULE" = yes ]; then
+      echo "Route/sample failed; clearing the temporary traffic allocation this run set." >&2
+      if az webapp traffic-routing clear -g "$RESOURCE_GROUP" -n "$APP_NAME" && routing_state; then
+        echo "ROUTING_CONTAINED_UTC=$(utc): no positive automatic allocation"
+      else
+        echo "CONTAINMENT REQUIRED: cleanup failed or routing could not be verified. Run: az webapp traffic-routing clear -g $RESOURCE_GROUP -n $APP_NAME (authorized operator), then verify with: az webapp traffic-routing show" >&2
+      fi
+    else
+      echo "ROUTING NOT CHANGED by this command: it cannot prove this run set any rule. Inspect with 'deploy.sh report-state'; an authorized operator decides whether to run: az webapp traffic-routing clear -g $RESOURCE_GROUP -n $APP_NAME" >&2
+    fi
+  fi
+  exit "$c"
+}
+arm_containment() { trap contain_failed_route EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; }
+
+sample_run() { # fixed bounded observation; reads marker only; never changes routing itself
+  echo "waiting 30 seconds for propagation before a fixed $N-request sample"
+  sleep 30
+  echo "SAMPLE_STARTED_UTC=$(utc): clean requests, no forced-slot cookie, 180-second sampling deadline"
+  local deadline=$((SECONDS + 180)) BODIES="" i out nc nb
+  for i in $(seq 1 "$N"); do
+    [ "$SECONDS" -lt "$deadline" ] || die "sampling deadline reached before all $N requests completed"
+    out="$(curl -q -s --max-time 10 -H 'Cache-Control: no-cache' -w '\n%{http_code}' "$PRODUCTION_URL/release")" || die "transport error on sample $i"
+    [ "${out##*$'\n'}" = 200 ] || die "sample $i was not HTTP 200"
+    BODIES="$BODIES$(printf '%s' "${out%$'\n'*}" | tr -d '\r\n ')"$'\n'
+    [ "$i" = "$N" ] || sleep 1
+  done
+  echo "SAMPLE_COMPLETED_UTC=$(utc)"
+  printf '%s' "$BODIES" | sort | uniq -c
+  nc="$(printf '%s' "$BODIES" | grep -cx "$CAND" || true)"; nb="$(printf '%s' "$BODIES" | grep -cx "$BASE" || true)"
+  [ "$nc" -gt 0 ] || die "no sample returned $CAND; the exposure is not demonstrated"
+  [ "$nb" -gt 0 ] || die "no sample returned $BASE; the baseline control is not demonstrated"
+  [ $((nc + nb)) = "$N" ] || die "some samples returned an unknown marker"
+  echo "RULE STILL LIVE: staging=${P}. Review telemetry; promotion or containment (az webapp traffic-routing clear) is the next decision. A small sample cannot show an exact ratio."
+}
+
+promote_checks() { # read-only swap preconditions
+  need_marker "$PRODUCTION_URL" "$BASE" production; need_marker "$STAGING_URL" "$CAND" staging
+  build_matches "$PRODUCTION_URL" baseline; build_matches "$STAGING_URL" candidate
+  local rc=0; routing_state || rc=$?
+  [ "$rc" != 2 ] || die "routing output is unreadable or unrecognized; always stop (LIVE_RULE_REVIEWED does not override). Review by hand."
+  [ "$rc" = 0 ] || [ "${LIVE_RULE_REVIEWED:-}" = yes ] || die "a routing rule is live; review it, then LIVE_RULE_REVIEWED=yes (clear-routing or verify-production clears it after the swap)"
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   check-runtime) load_inputs; check_runtime ;;
+  check-stage) # read-only preflight for the preDeploy hook; the target guard is checked, nothing is changed
+    load_inputs mutating; verify_pair; check_runtime
+    need_marker "$PRODUCTION_URL" "$BASE" production; build_matches "$PRODUCTION_URL" baseline; staging_gate
+    echo "STAGE_PREFLIGHT_OK_UTC=$(utc): nothing was changed" ;;
   stage)
     load_inputs mutating; verify_pair; check_runtime; confirm "deploy the candidate to the staging slot only"
     need_marker "$PRODUCTION_URL" "$BASE" production; build_matches "$PRODUCTION_URL" baseline
-    staging_gate() {
-      local got; got="$(marker "$STAGING_URL" || true)"
-      [ "$got" != "$CAND" ] || die "staging already reports $CAND; refusing to redeploy over it. Owner review needed (to reset, use seed-baseline staging with its own approval)."
-      if [ "$got" = "$BASE" ] && build_matches "$STAGING_URL" baseline >/dev/null; then return 0; fi
-      [ -n "${STAGING_OVERWRITE_APPROVAL:-}" ] || die "staging is not a verified baseline (marker '${got:0:40}', build report did not match). A marker alone is not enough. Overwrite only with the owner's STAGING_OVERWRITE_APPROVAL=<reference> (a typed reference, not verified here)."
-      echo "staging overwrite approved by reference: $STAGING_OVERWRITE_APPROVAL"
-    }
     staging_gate
     need_marker "$PRODUCTION_URL" "$BASE" production; staging_gate   # re-read right before the mutation
     echo "deploy started $(utc)"
@@ -153,60 +225,52 @@ case "$cmd" in
   validate-staging)
     load_inputs; verify_pair; validate_site "$STAGING_URL" "$CAND"; build_matches "$STAGING_URL" candidate
     echo "STAGING_VALIDATED_UTC=$(utc)" ;;
-  route)
+  check-route) # read-only preflight for the preDeploy hook
+    load_inputs mutating; verify_pair; check_runtime; route_params; route_tail
+    echo "ROUTE_PREFLIGHT_OK_UTC=$(utc): nothing was changed" ;;
+  expose) # routeTraffic hook: ONLY sets the temporary allocation. Re-reads the preconditions immediately before.
     load_inputs mutating; verify_pair; check_runtime; confirm "route a limited sample of production traffic to staging"
-    P="${PERCENT:-10}"; N="${SAMPLES:-100}"
-    [[ "$P" =~ ^[0-9]{1,2}$ ]] && [ "$P" -ge 1 ] && [ "$P" -le 50 ] || die "PERCENT must be 1-50"
-    [[ "$N" =~ ^[0-9]{1,3}$ ]] && [ "$N" -ge 1 ] && [ "$N" -le 200 ] || die "SAMPLES must be 1-200"
-    rc=0; routing_state || rc=$?; [ "$rc" = 0 ] || die "a routing rule is already live (1) or output unreadable (2): code $rc; review it first"
-    need_marker "$PRODUCTION_URL" "$BASE" production; build_matches "$PRODUCTION_URL" baseline
-    need_marker "$STAGING_URL" "$CAND" staging; build_matches "$STAGING_URL" candidate
-    validate_site "$STAGING_URL" "$CAND"   # semantic readiness immediately before exposure
-    contain_failed_route() {
-      local c=$?
-      trap - EXIT
-      if [ "$c" != 0 ]; then
-        echo "Route/sample failed; clearing temporary traffic allocation." >&2
-        if az webapp traffic-routing clear -g "$RESOURCE_GROUP" -n "$APP_NAME" && routing_state; then
-          echo "ROUTING_CONTAINED_UTC=$(utc): no positive automatic allocation"
-        else
-          echo "CONTAINMENT REQUIRED: cleanup failed or routing could not be verified. Run: az webapp traffic-routing clear -g $RESOURCE_GROUP -n $APP_NAME (authorized operator), then verify with: az webapp traffic-routing show" >&2
-        fi
-      fi
-      exit "$c"
-    }
-    trap contain_failed_route EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    route_params; route_tail
+    OWNS_RULE=yes; arm_containment   # armed only now: only a rule this process may have set can be cleared by it
     az webapp traffic-routing set -g "$RESOURCE_GROUP" -n "$APP_NAME" --distribution staging="$P"
-    echo "ROUTE_CONFIGURED_UTC=$(utc): staging=$P; waiting 30 seconds before a fixed $N-request sample"
-    sleep 30
-    echo "SAMPLE_STARTED_UTC=$(utc): clean requests, no forced-slot cookie, 180-second sampling deadline"
-    deadline=$((SECONDS + 180))
-    BODIES=""
-    for i in $(seq 1 "$N"); do
-      [ "$SECONDS" -lt "$deadline" ] || die "sampling deadline reached before all $N requests completed"
-      out="$(curl -q -s --max-time 10 -H 'Cache-Control: no-cache' -w '\n%{http_code}' "$PRODUCTION_URL/release")" || die "transport error on sample $i"
-      [ "${out##*$'\n'}" = 200 ] || die "sample $i was not HTTP 200"
-      BODIES="$BODIES$(printf '%s' "${out%$'\n'*}" | tr -d '\r\n ')"$'\n'
-      [ "$i" = "$N" ] || sleep 1
-    done
-    echo "SAMPLE_COMPLETED_UTC=$(utc)"
-    printf '%s' "$BODIES" | sort | uniq -c
-    nc="$(printf '%s' "$BODIES" | grep -cx "$CAND" || true)"; nb="$(printf '%s' "$BODIES" | grep -cx "$BASE" || true)"
-    [ "$nc" -gt 0 ] || die "no sample returned $CAND; the exposure is not demonstrated"
-    [ "$nb" -gt 0 ] || die "no sample returned $BASE; the baseline control is not demonstrated"
-    [ $((nc + nb)) = "$N" ] || die "some samples returned an unknown marker"
-    echo "RULE STILL LIVE: staging=$P. Review telemetry; promotion or containment (az webapp traffic-routing clear) is the next decision. A small sample cannot show an exact ratio." ;;
+    rc=0; routing_state || rc=$?; [ "$rc" = 1 ] || die "the allocation was set but is not visible as an active readable rule (code $rc)"
+    echo "ROUTE_CONFIGURED_UTC=$(utc): staging=$P; no traffic has been sampled yet"
+    trap - EXIT ;;
+  sample) # postRouteTraffic hook: observe the already-configured rule with fixed bounded sampling
+    # ROUTE_SET_BY_THIS_RUN=yes (from the pipeline step that set the rule) allows failure containment; otherwise read-only.
+    if [ "${ROUTE_SET_BY_THIS_RUN:-}" = yes ]; then load_inputs mutating; confirm "contain the allocation this run set if sampling fails"; OWNS_RULE=yes; else load_inputs; fi
+    arm_containment
+    verify_pair; route_params
+    rc=0; routing_state || rc=$?; [ "$rc" = 1 ] || die "no readable active routing rule to observe (code $rc)"
+    need_marker "$PRODUCTION_URL" "$BASE" production
+    sample_run ;;
+  route) # compatibility: check + expose + sample in one process
+    load_inputs mutating; verify_pair; check_runtime; confirm "route a limited sample of production traffic to staging"
+    route_params; route_tail
+    OWNS_RULE=yes; arm_containment
+    az webapp traffic-routing set -g "$RESOURCE_GROUP" -n "$APP_NAME" --distribution staging="$P"
+    echo "ROUTE_CONFIGURED_UTC=$(utc): staging=$P"
+    sample_run ;;
+  check-promote) # read-only preflight for the preDeploy hook
+    load_inputs mutating; verify_pair; check_runtime; promote_checks
+    echo "PROMOTE_PREFLIGHT_OK_UTC=$(utc): nothing was changed" ;;
   promote)
     load_inputs mutating; verify_pair; check_runtime; confirm "swap staging into production"
-    need_marker "$PRODUCTION_URL" "$BASE" production; need_marker "$STAGING_URL" "$CAND" staging
-    build_matches "$PRODUCTION_URL" baseline; build_matches "$STAGING_URL" candidate
-    rc=0; routing_state || rc=$?
-    [ "$rc" != 2 ] || die "routing output is unreadable or unrecognized; always stop (LIVE_RULE_REVIEWED does not override). Review by hand."
-    [ "$rc" = 0 ] || [ "${LIVE_RULE_REVIEWED:-}" = yes ] || die "a routing rule is live; review it, then LIVE_RULE_REVIEWED=yes (verify-production clears it after the swap)"
+    promote_checks
     az webapp deployment slot swap -g "$RESOURCE_GROUP" -n "$APP_NAME" --slot staging --target-slot production
     echo "PROMOTED_UTC=$(utc)" ;;
+  clear-routing) # routeTraffic hook, a separate step that runs only after the swap step succeeded; does not infer swap state
+    load_inputs mutating; confirm "clear all routing rules"
+    az webapp traffic-routing clear -g "$RESOURCE_GROUP" -n "$APP_NAME"
+    rc=0; routing_state || rc=$?; [ "$rc" = 0 ] || die "routing rule remains or output unreadable (code $rc)"
+    echo "ROUTING_CLEARED_UTC=$(utc)" ;;
+  report-state) # read-only handler output; best effort, always exits 0 after the inputs are accepted
+    load_inputs
+    echo "REPORT (${REPORT_CONTEXT:-unspecified}) $(utc): read-only; nothing was retried, rolled back or cleared"
+    rc=0; routing_state || rc=$?; echo "routing state code: $rc (0 none, 1 active rule, 2 unreadable)"
+    az webapp traffic-routing show -g "$RESOURCE_GROUP" -n "$APP_NAME" || true
+    echo "production marker: '$(marker "$PRODUCTION_URL" || true)'"; echo "staging marker: '$(marker "$STAGING_URL" || true)'"
+    echo "An owner decides the next step; a hook handler cannot tell from this whether a swap completed. Rollback is a separate, explicitly approved command." ;;
   verify-production|validate-production)
     if [ "$cmd" = verify-production ]; then
       load_inputs mutating; verify_pair; confirm "clear all routing rules and verify production"
@@ -248,5 +312,5 @@ case "$cmd" in
     wait_for "$PRODUCTION_URL" baseline production; validate_site "$PRODUCTION_URL" "$BASE"
     wait_for "$STAGING_URL" candidate "staging (candidate kept for investigation)"
     echo "ROLLED_BACK_UTC=$(utc)  Not restored by a swap: data the candidate wrote outside the app, slot-sticky settings." ;;
-  *) echo "usage: deploy.sh check-runtime|stage|validate-staging|route|promote|verify-production|validate-production|seed-baseline production|staging|rollback" >&2; exit 2 ;;
+  *) echo "usage: deploy.sh check-runtime|check-stage|stage|validate-staging|check-route|expose|sample|route|check-promote|promote|clear-routing|verify-production|validate-production|report-state|seed-baseline production|staging|rollback" >&2; exit 2 ;;
 esac

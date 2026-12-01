@@ -44,6 +44,9 @@ elif tool == "az":
         state["allocation"] = 10
         state["sets"] += 1
         save()
+    elif args[:4] == ["webapp", "deployment", "slot", "swap"]:
+        state["swaps"] += 1
+        save()
     elif args[:3] == ["webapp", "traffic-routing", "clear"]:
         state["clears"] += 1
         if scenario not in ("cleanup-fails", "cleanup-unverified"):
@@ -58,6 +61,8 @@ elif tool == "curl":
     save()
     url = args[-1]
     variant = "candidate" if "orders-staging." in url else "baseline"
+    if os.environ.get("TEST_STAGING_BASELINE") == "1" and "orders-staging." in url:
+        variant = "baseline"
     if os.environ.get("TEST_AFTER_SWAP") == "1":
         variant = "baseline" if "orders-staging." in url else "candidate"
     if url.endswith("/release/build"):
@@ -96,7 +101,7 @@ else:
 
 
 class RouteTests(unittest.TestCase):
-    def run_route(self, scenario="success", command="route", **overrides):
+    def run_route(self, scenario="success", command="route", allocation=None, **overrides):
         with tempfile.TemporaryDirectory(prefix="orders-route-test-") as temp:
             folder = Path(temp)
             binaries = folder / "bin"
@@ -117,8 +122,8 @@ class RouteTests(unittest.TestCase):
             (pair / "source-commit.txt").write_text("retained-source\n")
             state_file = folder / "state.json"
             state_file.write_text(json.dumps({
-                "allocation": 10 if scenario == "active-route" else 0,
-                "sets": 0, "clears": 0, "azCalls": [], "httpCalls": [],
+                "allocation": (10 if scenario == "active-route" else 0) if allocation is None else allocation,
+                "sets": 0, "swaps": 0, "clears": 0, "azCalls": [], "httpCalls": [],
                 "samples": 0, "sampleArgs": [], "sleeps": [],
             }))
             env = dict(os.environ, PATH=f"{binaries}{os.pathsep}{os.environ['PATH']}",
@@ -205,6 +210,165 @@ class RouteTests(unittest.TestCase):
                     self.assertIn("https://orders.example.test/orders/validate", result.stderr)
                     self.assertIn("curl exit 28; 30-second limit", result.stderr)
                     self.assertIn("do not blindly retry", result.stderr)
+
+
+    # ---- hook-sized commands -------------------------------------------------
+    def mutations(self, state):
+        return (state["sets"], state["clears"], state["swaps"], state["samples"])
+
+    def test_preflight_commands_are_read_only_without_confirmation(self):
+        for command, extra in (("check-route", {}),
+                               ("check-promote", {"TEST_STAGING_BASELINE": ""}),
+                               ("check-stage", {"TEST_STAGING_BASELINE": "1"})):
+            with self.subTest(command=command):
+                result, state = self.run_route(command=command, CONFIRM_MUTATION="", **extra)
+                if command == "check-stage":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("STAGE_PREFLIGHT_OK_UTC", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.mutations(state), (0, 0, 0, 0))
+                self.assertFalse(any(c[:2] in (["webapp", "deploy"], ["webapp", "stop"])
+                                     for c in state["azCalls"]))
+
+    def test_check_stage_refuses_an_existing_candidate_and_check_route_an_active_rule(self):
+        result, state = self.run_route(command="check-stage")  # staging already reports the candidate
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to redeploy", result.stderr)
+        result, state = self.run_route(command="check-route", allocation=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.mutations(state), (0, 0, 0, 0))
+
+    def test_expose_only_sets_the_rule_and_does_not_sample(self):
+        result, state = self.run_route(command="expose")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state["sets"], state["clears"], state["samples"], state["sleeps"], state["allocation"]),
+                         (1, 0, 0, [], 10))
+        self.assertIn("ROUTE_CONFIGURED_UTC", result.stdout)
+
+    def test_expose_refuses_a_preexisting_rule_and_never_clears_it(self):
+        for command in ("expose", "route"):
+            result, state = self.run_route(command=command, allocation=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.mutations(state), (0, 0, 0, 0))
+            self.assertEqual(state["allocation"], 10)
+
+    def test_expose_requires_confirmation_and_target(self):
+        for overrides in ({"CONFIRM_MUTATION": ""}, {"APPROVED_TARGET": "other/app"}):
+            result, state = self.run_route(command="expose", **overrides)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.mutations(state), (0, 0, 0, 0))
+
+    def test_sample_observes_an_existing_rule_without_setting_one(self):
+        result, state = self.run_route(command="sample", allocation=10,
+                                       ROUTE_SET_BY_THIS_RUN="yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state["sets"], state["clears"], state["samples"]), (0, 0, 100))
+        self.assertEqual(state["sleeps"], [30] + [1] * 99)
+        self.assertIn("RULE STILL LIVE", result.stdout)
+
+    def test_sample_failure_clears_only_a_rule_this_run_set(self):
+        result, state = self.run_route("all-baseline", command="sample", allocation=10,
+                                       ROUTE_SET_BY_THIS_RUN="yes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((state["clears"], state["allocation"]), (1, 0))
+        self.assertIn("ROUTING_CONTAINED_UTC", result.stdout)
+        result, state = self.run_route("all-baseline", command="sample", allocation=10,
+                                       ROUTE_SET_BY_THIS_RUN="$(routeSetByThisRun)")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((state["clears"], state["allocation"]), (0, 10))
+        self.assertIn("ROUTING NOT CHANGED", result.stderr)
+        result, state = self.run_route("all-baseline", command="sample", allocation=10,
+                                       CONFIRM_MUTATION="", APPROVED_TARGET="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((state["clears"], state["allocation"]), (0, 10))
+
+    def test_sample_without_a_rule_fails_without_clearing(self):
+        result, state = self.run_route(command="sample", allocation=0, ROUTE_SET_BY_THIS_RUN="yes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(state["samples"], 0)
+
+    def test_sample_cleanup_failure_keeps_the_failure(self):
+        result, state = self.run_route("cleanup-fails", command="sample", allocation=10,
+                                       ROUTE_SET_BY_THIS_RUN="yes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((state["clears"], state["allocation"]), (1, 10))
+        self.assertIn("CONTAINMENT REQUIRED", result.stderr)
+
+    def test_promote_swaps_only_and_clear_routing_is_a_separate_command(self):
+        result, state = self.run_route(command="promote", allocation=10,
+                                       LIVE_RULE_REVIEWED="yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state["swaps"], state["clears"], state["allocation"]), (1, 0, 10))
+        self.assertIn("PROMOTED_UTC", result.stdout)
+        result, state = self.run_route(command="clear-routing", allocation=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state["swaps"], state["clears"], state["allocation"]), (0, 1, 0))
+        result, state = self.run_route(command="clear-routing", allocation=10, CONFIRM_MUTATION="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(state["clears"], 0)
+
+    def test_promote_still_needs_review_of_a_live_rule(self):
+        result, state = self.run_route(command="promote", allocation=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(state["swaps"], 0)
+
+    def test_report_state_is_read_only_and_never_rolls_back(self):
+        result, state = self.run_route(command="report-state", allocation=10,
+                                       CONFIRM_MUTATION="", APPROVED_TARGET="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing was retried, rolled back or cleared", result.stdout)
+        self.assertIn("routing state code: 1", result.stdout)
+        self.assertEqual(self.mutations(state), (0, 0, 0, 0))
+
+    def test_verify_production_compatibility_still_clears_then_validates(self):
+        result, state = self.run_route(command="verify-production", allocation=10,
+                                       TEST_AFTER_SWAP="1", POLL_TRIES="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state["clears"], state["swaps"]), (1, 0))
+        self.assertIn("PRODUCTION_VERIFIED_UTC=", result.stdout)
+
+    # ---- pipeline layout (text checks; no pipeline is run) ---------------------
+    def hooks(self, relative):
+        import re
+        text = (ROOT / relative).read_text()
+        found, current = {}, None
+        for line in text.splitlines():
+            m = re.match(r"^\s+(preDeploy|deploy|routeTraffic|postRouteTraffic|on):\s*$", line)
+            if m:
+                current = m.group(1)
+                found.setdefault(current, "")
+            if current:
+                found[current] += line + "\n"
+        return text, found
+
+    def test_stage_pipeline_has_separate_hooks_and_no_traffic_hooks(self):
+        text, hooks = self.hooks("ci/orders-stage.pipeline.yml")
+        self.assertEqual(set(hooks), {"preDeploy", "deploy", "on"})
+        self.assertIn("check-stage", hooks["preDeploy"])
+        self.assertNotIn("CONFIRM_MUTATION", hooks["preDeploy"])
+        self.assertIn("CONFIRM_MUTATION=yes bash deploy/deploy.sh stage", hooks["deploy"])
+        self.assertNotIn("traffic-routing", text)
+
+    def test_promote_pipeline_splits_duties_and_keeps_reviewer(self):
+        text, _ = self.hooks("ci/orders-promote.pipeline.yml")
+        for command in ("check-route", "expose", "sample", "check-promote", "promote",
+                        "clear-routing", "validate-production", "report-state"):
+            self.assertIn("deploy.sh " + command, text)
+        for old in ("deploy.sh route", "deploy.sh verify-production"):
+            self.assertNotIn(old, text)
+        _, hooks = self.hooks("ci/orders-promote.pipeline.yml")
+        self.assertIn("deploy.sh validate-staging", hooks["deploy"])
+        self.assertNotIn("az webapp deploy", text)
+        self.assertNotIn("CONFIRM_MUTATION", hooks["deploy"])
+        self.assertIn("ManualValidation@1", text)
+        self.assertIn("allowApproversToApproveTheirOwnRuns: false", text)
+        self.assertEqual(text.count("environment: gmb-orders-production"), 2)
+        self.assertNotIn("expose && sample", text)
+        # every hook rechecks out the code and downloads for itself
+        import re
+        for hook in re.split(r"\n\s+(?=(?:preDeploy|routeTraffic|postRouteTraffic):\n)", text)[1:]:
+            self.assertIn("orders-release-inputs.steps.yml", hook.split("\n            on:")[0].split("\n  - stage:")[0])
 
 
 if __name__ == "__main__":

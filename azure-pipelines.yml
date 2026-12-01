@@ -2,7 +2,7 @@
 # Restores, builds, runs the Orders.Checks console check and publishes the
 # `orders-api-web` and `orders-release-pair` artifacts. Both options default to
 # false, so a push only builds. With deployStaging=true it also stages the candidate
-# of THIS build to the staging slot (deploy/deploy.sh stage + validate-staging) after
+# of THIS build to the staging slot (lifecycle hooks: check-stage, stage, validate-staging) after
 # the approvals on environment gmb-orders-staging. It never routes traffic, swaps or
 # promotes: that is orders-promote, which has a manual review gate.
 # Do not enable deployStaging for a commit already staged by orders-stage:
@@ -40,29 +40,77 @@ stages:
       environment: gmb-orders-staging
       strategy:
         runOnce:
+          # Same hooks as ci/orders-stage.pipeline.yml; no traffic hooks because staging never routes traffic.
+          # Each hook checks out and downloads for itself (hooks may run in separate workspaces).
+          preDeploy:
+            steps:
+            - checkout: self
+            - download: current
+              artifact: orders-release-pair
+            - template: ci/orders-deploy-step.yml
+              parameters:
+                displayName: Check runtime, pair and staging state (read-only)
+                script: bash deploy/deploy.sh check-runtime; bash deploy/deploy.sh check-stage
+                serviceConnection: sc-globomantics-orders-azure
+                resourceGroup: rg-ps-release-rollback
+                appName: gmb-orders-ps-mh-2026
+                productionUrl: https://gmb-orders-ps-mh-2026.azurewebsites.net
+                stagingUrl: https://gmb-orders-ps-mh-2026-staging.azurewebsites.net
+                approvedTarget: rg-ps-release-rollback/gmb-orders-ps-mh-2026
+                expectedSource: $(Build.SourceVersion)
           deploy:
             steps:
             - checkout: self
             - download: current
               artifact: orders-release-pair
-            - task: AzureCLI@2
-              displayName: Stage and validate the candidate from this build
-              inputs:
-                azureSubscription: sc-globomantics-orders-azure
-                scriptType: bash
-                scriptLocation: inlineScript
-                inlineScript: |
-                  set -euo pipefail
-                  bash deploy/deploy.sh check-runtime
-                  CONFIRM_MUTATION=yes bash deploy/deploy.sh stage
-                  bash deploy/deploy.sh validate-staging
-              env:
-                PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
-                EXPECTED_SOURCE: $(Build.SourceVersion)
-                RESOURCE_GROUP: rg-ps-release-rollback
-                APP_NAME: gmb-orders-ps-mh-2026
-                PRODUCTION_URL: https://gmb-orders-ps-mh-2026.azurewebsites.net
-                STAGING_URL: https://gmb-orders-ps-mh-2026-staging.azurewebsites.net
-                POLL_TRIES: '40'   # App Service cold start after a deploy can exceed 3 minutes
-                POLL_SLEEP: '10'
-                APPROVED_TARGET: rg-ps-release-rollback/gmb-orders-ps-mh-2026
+            - template: ci/orders-deploy-step.yml
+              parameters:
+                displayName: Stage the candidate from this build (staging slot only)
+                script: CONFIRM_MUTATION=yes bash deploy/deploy.sh stage
+                serviceConnection: sc-globomantics-orders-azure
+                resourceGroup: rg-ps-release-rollback
+                appName: gmb-orders-ps-mh-2026
+                productionUrl: https://gmb-orders-ps-mh-2026.azurewebsites.net
+                stagingUrl: https://gmb-orders-ps-mh-2026-staging.azurewebsites.net
+                approvedTarget: rg-ps-release-rollback/gmb-orders-ps-mh-2026
+                expectedSource: $(Build.SourceVersion)
+            - template: ci/orders-deploy-step.yml
+              parameters:
+                displayName: Validate the staged candidate (read-only)
+                script: bash deploy/deploy.sh validate-staging
+                serviceConnection: sc-globomantics-orders-azure
+                resourceGroup: rg-ps-release-rollback
+                appName: gmb-orders-ps-mh-2026
+                productionUrl: https://gmb-orders-ps-mh-2026.azurewebsites.net
+                stagingUrl: https://gmb-orders-ps-mh-2026-staging.azurewebsites.net
+                approvedTarget: rg-ps-release-rollback/gmb-orders-ps-mh-2026
+                expectedSource: $(Build.SourceVersion)
+          on:
+            failure:
+              steps:
+                - checkout: self
+                - template: ci/orders-deploy-step.yml
+                  parameters:
+                    displayName: Report current state (read-only; no retry or rollback)
+                    script: REPORT_CONTEXT='ci staging failed' bash deploy/deploy.sh report-state
+                    serviceConnection: sc-globomantics-orders-azure
+                    resourceGroup: rg-ps-release-rollback
+                    appName: gmb-orders-ps-mh-2026
+                    productionUrl: https://gmb-orders-ps-mh-2026.azurewebsites.net
+                    stagingUrl: https://gmb-orders-ps-mh-2026-staging.azurewebsites.net
+                    approvedTarget: rg-ps-release-rollback/gmb-orders-ps-mh-2026
+                    expectedSource: $(Build.SourceVersion)
+            success:
+              steps:
+                - checkout: self
+                - template: ci/orders-deploy-step.yml
+                  parameters:
+                    displayName: Report current state (read-only)
+                    script: REPORT_CONTEXT='ci staging succeeded' bash deploy/deploy.sh report-state
+                    serviceConnection: sc-globomantics-orders-azure
+                    resourceGroup: rg-ps-release-rollback
+                    appName: gmb-orders-ps-mh-2026
+                    productionUrl: https://gmb-orders-ps-mh-2026.azurewebsites.net
+                    stagingUrl: https://gmb-orders-ps-mh-2026-staging.azurewebsites.net
+                    approvedTarget: rg-ps-release-rollback/gmb-orders-ps-mh-2026
+                    expectedSource: $(Build.SourceVersion)

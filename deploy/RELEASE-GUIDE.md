@@ -36,17 +36,41 @@ Create these pipelines against your own app repository:
 | `orders-stage` | `ci/orders-stage.pipeline.yml` | Download a specific pair, deploy staging and validate |
 | `orders-promote` | `ci/orders-promote.pipeline.yml` | Protected limited exposure, human review, protected promotion |
 
-`ci/orders-release-inputs.steps.yml` is a shared download template, not a fifth
-pipeline. `ci/build-release-pair.sh` invokes the Python/.NET pair builder.
+`ci/orders-release-inputs.steps.yml` (checkout and download) and `ci/orders-deploy-step.yml` (one pinned
+Azure CLI step) are shared templates, not further pipelines. `ci/build-release-pair.sh` invokes the Python/.NET pair builder.
 `deploy/deploy.sh` performs the Azure CLI work. YAML orchestration by itself
 does not deploy the application.
 
-These deployment jobs currently use `runOnce.deploy` for the script calls.
-The optional `preDeploy`, `routeTraffic`, `postRouteTraffic` and outcome hooks
-are not separate phases in these YAML files: their relevant responsibilities
-are implemented by the script's prechecks, Azure operations and postchecks.
-See [Lifecycle hooks in this implementation](README.md#lifecycle-hooks-in-this-implementation).
-Hook names do not implement validation or automatic rollback.
+The deployment jobs in the current YAML use separate `runOnce` lifecycle hooks. **This hook layout has
+been validated locally (fake-client tests), by build-only CI and by Azure's YAML preview, but it has not yet
+been executed against the live target.** Stage run 69 and promote run 77 ran the *earlier* layout that put
+everything under `runOnce.deploy`; their results stay valid evidence for that layout and are not a replay of
+these hooks.
+
+| Pipeline | Hook | Duty (`deploy/deploy.sh` command) |
+| --- | --- | --- |
+| `orders-stage` | `preDeploy` | read-only: runtime, pair, production baseline, staging baseline (`check-runtime`, `check-stage`) |
+| | `deploy` | deploy the candidate to the staging slot (`stage`), then read-only `validate-staging` |
+| | `routeTraffic` / `postRouteTraffic` | none: staging changes no production traffic |
+| `orders-promote` `LimitedExposure` | `preDeploy` | reviewer named; read-only exposure checks (`check-route`) |
+| | `deploy` | read-only `validate-staging`; nothing is deployed |
+| | `routeTraffic` | set the 10% allocation only (`expose`) |
+| | `postRouteTraffic` | fixed 100-request observation (`sample`) |
+| `orders-promote` `Production` | `preDeploy` | read-only promotion checks (`check-promote`) |
+| | `deploy` | read-only `validate-staging`; nothing is deployed |
+| | `routeTraffic` | slot swap (`promote`), then a separate step clears the reviewed rule (`clear-routing`) |
+| | `postRouteTraffic` | read-only production and retained-baseline validation (`validate-production`) |
+| both | `on: failure` / `on: success` | read-only `report-state` plus an explicit responsibility message |
+
+Azure requires a `deploy` hook, so `orders-promote` has one that deploys nothing: the candidate is already in the staging slot and the hook only confirms it read-only. Every hook checks
+out the repository and downloads the release pair for itself (a hook may run in a different workspace), and the
+pair's source, digests and running build reports are still verified. Handlers never roll back, retry or
+blindly clear routing: a rule is cleared automatically only by the step that set it (or when the exposure step
+recorded `routeSetByThisRun`), and a handler cannot tell whether a swap completed. Rollback stays a separate,
+explicitly approved owner action. The `orders-stage` parameter `releaseSourceCommit` (default: this
+pipeline's commit) lets new control YAML stage a retained pair built from an older commit; the source check is
+unchanged. See [Lifecycle hooks in this implementation](README.md#lifecycle-hooks-in-this-implementation).
+Hook names do not implement validation or automatic rollback by themselves.
 
 Choose either `orders-api-ci` with staging enabled or the separate
 build-then-stage path. Do not stage both; the script refuses a second deployment
@@ -107,6 +131,79 @@ export STAGING_URL="https://YOUR_ACTUAL_STAGING_HOST"
 `APPROVED_TARGET` is a typed guard, not proof of an approval. Obtain the actual
 resource owner's authorization separately. Resolve both hosts from the real
 app and slot; do not invent URLs.
+
+## Read-only proof with Azure CLI and curl
+
+Use the variables above in one Bash terminal at the application repository
+root. These commands do not deploy, restart, route or swap anything. Run them
+once and interpret the actual response; do not loop until a desired marker
+appears. The thirty-second curl limit bounds a diagnostic request, not an
+accepted latency target.
+
+Confirm the signed-in subscription:
+
+```bash
+az account show --query name -o tsv
+```
+
+Inspect the app's management-plane state and production host:
+
+```bash
+az webapp show -g "$RESOURCE_GROUP" -n "$APP_NAME" \
+  --query '{state:state,host:defaultHostName}' -o table
+```
+
+Inspect the separate staging slot:
+
+```bash
+az webapp deployment slot list -g "$RESOURCE_GROUP" -n "$APP_NAME" \
+  --query '[].{slot:name,state:state,host:defaultHostName}' -o table
+```
+
+Check automatic production traffic routing before interpreting production's
+marker. `[]` means no automatic staging allocation; explicit routing and old
+client cookies are separate concerns:
+
+```bash
+az webapp traffic-routing show -g "$RESOURCE_GROUP" -n "$APP_NAME"
+```
+
+Read each release directly:
+
+```bash
+curl -fsS --max-time 30 "$PRODUCTION_URL/release"
+```
+
+```bash
+curl -fsS --max-time 30 "$STAGING_URL/release"
+```
+
+Before promotion, expect production `orders-baseline` and staging
+`orders-candidate`. After a successful promotion, expect the reverse. Stop on
+an error or mismatch; Azure's `Running` status is not proof of HTTP health,
+and release markers are not proof of matching file hashes or business behavior.
+
+For a direct staging business smoke check, use the supplied non-destructive
+request fixture. The content-type header identifies JSON:
+
+```bash
+curl -fsS --max-time 30 -H 'Content-Type: application/json' \
+  --data @deploy/order-validation-request.json "$STAGING_URL/orders/validate"
+```
+
+Expect HTTP success and `"valid":true` for that fixed order, not proof that
+every order works. Keep build/source and `/release/build` evidence separately.
+To inspect an already-completed staging pipeline without opening its UI,
+replace the example ID with your actual staging run:
+
+```bash
+az pipelines runs show --id 69 \
+  --query '{result:result,source:sourceVersion}' -o table
+```
+
+This last command uses the selected Azure DevOps organization/project. A
+successful historical run does not prove the current app is healthy or that
+a later hook-layout revision has executed.
 
 ## 1. Build the pair
 

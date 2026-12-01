@@ -1,3 +1,9 @@
+# Promotion lifecycle hooks (every hook checks out and downloads for itself; any hook may run in a fresh workspace):
+#   LimitedExposure: preDeploy check-route -> deploy validate-staging (read-only) -> routeTraffic expose (sets the rule) -> postRouteTraffic sample (observes)
+#   Production:      preDeploy check-promote -> deploy validate-staging (read-only) -> routeTraffic promote (swap), then clear-routing -> postRouteTraffic validate-production
+# The service requires a deploy hook; here it deploys NOTHING: it read-only confirms the candidate already staged by
+# orders-stage (validate-staging). Handlers only report; they never roll back.
+# This hook layout has not been executed against the live target; run 77 used the earlier single-deploy-hook layout.
 trigger: none
 pr: none
 
@@ -26,36 +32,135 @@ stages:
         environment: gmb-orders-production
         strategy:
           runOnce:
-            deploy:
+            preDeploy:
               steps:
-                - download: none
                 - template: orders-release-inputs.steps.yml
                   parameters:
                     buildProject: ${{ parameters.buildProject }}
                     buildDefinition: ${{ parameters.buildDefinition }}
                     buildRun: ${{ parameters.buildRun }}
-                - task: AzureCLI@2
-                  displayName: Route and observe a limited sample
-                  inputs:
-                    azureSubscription: ${{ parameters.serviceConnection }}
-                    scriptType: bash
-                    scriptLocation: inlineScript
-                    inlineScript: |
-                      set -euo pipefail
-                      [[ "$REVIEW_APPROVERS" =~ [^[:space:]] ]] || { echo "A named review approver is required before exposure" >&2; exit 1; }
-                      bash deploy/deploy.sh validate-staging
-                      CONFIRM_MUTATION=yes PERCENT=10 SAMPLES=100 bash deploy/deploy.sh route
+                - bash: |
+                    set -euo pipefail
+                    [[ "$REVIEW_APPROVERS" =~ [^[:space:]] ]] || { echo "A named review approver is required before exposure" >&2; exit 1; }
+                  displayName: Require named review approvers
                   env:
-                    PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
-                    EXPECTED_SOURCE: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
-                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
-                    APP_NAME: ${{ parameters.appName }}
-                    PRODUCTION_URL: ${{ parameters.productionUrl }}
-                    STAGING_URL: ${{ parameters.stagingUrl }}
-                    POLL_TRIES: '40'   # App Service cold start after a deploy can exceed 3 minutes
-                    POLL_SLEEP: '10'
-                    APPROVED_TARGET: ${{ parameters.approvedTarget }}
                     REVIEW_APPROVERS: ${{ parameters.reviewApprovers }}
+                - template: orders-deploy-step.yml
+                  parameters:
+                    displayName: Check exposure preconditions (read-only)
+                    script: PERCENT=10 SAMPLES=100 bash deploy/deploy.sh check-route
+                    serviceConnection: ${{ parameters.serviceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    appName: ${{ parameters.appName }}
+                    productionUrl: ${{ parameters.productionUrl }}
+                    stagingUrl: ${{ parameters.stagingUrl }}
+                    approvedTarget: ${{ parameters.approvedTarget }}
+                    expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+                    reviewApprovers: ${{ parameters.reviewApprovers }}
+            deploy:
+              steps:
+                - template: orders-release-inputs.steps.yml
+                  parameters:
+                    buildProject: ${{ parameters.buildProject }}
+                    buildDefinition: ${{ parameters.buildDefinition }}
+                    buildRun: ${{ parameters.buildRun }}
+                - template: orders-deploy-step.yml
+                  parameters:
+                    displayName: Confirm the already-staged candidate (read-only; nothing is deployed)
+                    script: bash deploy/deploy.sh validate-staging
+                    serviceConnection: ${{ parameters.serviceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    appName: ${{ parameters.appName }}
+                    productionUrl: ${{ parameters.productionUrl }}
+                    stagingUrl: ${{ parameters.stagingUrl }}
+                    approvedTarget: ${{ parameters.approvedTarget }}
+                    expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+                    reviewApprovers: ${{ parameters.reviewApprovers }}
+            routeTraffic:
+              steps:
+                - template: orders-release-inputs.steps.yml
+                  parameters:
+                    buildProject: ${{ parameters.buildProject }}
+                    buildDefinition: ${{ parameters.buildDefinition }}
+                    buildRun: ${{ parameters.buildRun }}
+                - template: orders-deploy-step.yml
+                  parameters:
+                    displayName: Set 10 percent staging allocation (no sampling here)
+                    script: CONFIRM_MUTATION=yes PERCENT=10 bash deploy/deploy.sh expose
+                    serviceConnection: ${{ parameters.serviceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    appName: ${{ parameters.appName }}
+                    productionUrl: ${{ parameters.productionUrl }}
+                    stagingUrl: ${{ parameters.stagingUrl }}
+                    approvedTarget: ${{ parameters.approvedTarget }}
+                    expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+                    reviewApprovers: ${{ parameters.reviewApprovers }}
+                - bash: echo "##vso[task.setvariable variable=routeSetByThisRun]yes"
+                  displayName: Record that this run set the rule (job variable; only if the step above succeeded)
+            postRouteTraffic:
+              steps:
+                - template: orders-release-inputs.steps.yml
+                  parameters:
+                    buildProject: ${{ parameters.buildProject }}
+                    buildDefinition: ${{ parameters.buildDefinition }}
+                    buildRun: ${{ parameters.buildRun }}
+                - template: orders-deploy-step.yml
+                  parameters:
+                    displayName: Observe the fixed sample
+                    script: CONFIRM_MUTATION=yes PERCENT=10 SAMPLES=100 bash deploy/deploy.sh sample
+                    serviceConnection: ${{ parameters.serviceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    appName: ${{ parameters.appName }}
+                    productionUrl: ${{ parameters.productionUrl }}
+                    stagingUrl: ${{ parameters.stagingUrl }}
+                    approvedTarget: ${{ parameters.approvedTarget }}
+                    expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+                    reviewApprovers: ${{ parameters.reviewApprovers }}
+            on:
+              failure:
+                steps:
+                  - template: orders-release-inputs.steps.yml
+                    parameters:
+                      buildProject: ${{ parameters.buildProject }}
+                      buildDefinition: ${{ parameters.buildDefinition }}
+                      buildRun: ${{ parameters.buildRun }}
+                      downloadPair: false
+                  - template: orders-deploy-step.yml
+                    parameters:
+                      displayName: Report current state (read-only; no retry, rollback or clearing)
+                      script: REPORT_CONTEXT='limited exposure failed' bash deploy/deploy.sh report-state
+                      serviceConnection: ${{ parameters.serviceConnection }}
+                      resourceGroup: ${{ parameters.resourceGroup }}
+                      appName: ${{ parameters.appName }}
+                      productionUrl: ${{ parameters.productionUrl }}
+                      stagingUrl: ${{ parameters.stagingUrl }}
+                      approvedTarget: ${{ parameters.approvedTarget }}
+                      expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+                  - bash: |
+                      echo "Limited exposure failed. Hook handlers cannot prove who set any rule. A rule set by this run is cleared by the failing step itself; otherwise an authorized operator inspects the report and decides. Nothing was promoted."
+                    displayName: Failure responsibility
+              success:
+                steps:
+                  - template: orders-release-inputs.steps.yml
+                    parameters:
+                      buildProject: ${{ parameters.buildProject }}
+                      buildDefinition: ${{ parameters.buildDefinition }}
+                      buildRun: ${{ parameters.buildRun }}
+                      downloadPair: false
+                  - template: orders-deploy-step.yml
+                    parameters:
+                      displayName: Report current state (read-only)
+                      script: REPORT_CONTEXT='limited exposure succeeded' bash deploy/deploy.sh report-state
+                      serviceConnection: ${{ parameters.serviceConnection }}
+                      resourceGroup: ${{ parameters.resourceGroup }}
+                      appName: ${{ parameters.appName }}
+                      productionUrl: ${{ parameters.productionUrl }}
+                      stagingUrl: ${{ parameters.stagingUrl }}
+                      approvedTarget: ${{ parameters.approvedTarget }}
+                      expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+                  - bash: |
+                      echo "The 10 percent rule is intentionally still live for ReviewExposure. Rejection or timeout does not clear it; an authorized operator must (az webapp traffic-routing clear)."
+                    displayName: Success responsibility
 
   - stage: ReviewExposure
     dependsOn: LimitedExposure
@@ -82,31 +187,131 @@ stages:
         environment: gmb-orders-production
         strategy:
           runOnce:
-            deploy:
+            preDeploy:
               steps:
-                - download: none
                 - template: orders-release-inputs.steps.yml
                   parameters:
                     buildProject: ${{ parameters.buildProject }}
                     buildDefinition: ${{ parameters.buildDefinition }}
                     buildRun: ${{ parameters.buildRun }}
-                - task: AzureCLI@2
-                  displayName: Promote and verify Orders API
-                  inputs:
-                    azureSubscription: ${{ parameters.serviceConnection }}
-                    scriptType: bash
-                    scriptLocation: inlineScript
-                    inlineScript: |
-                      set -euo pipefail
-                      CONFIRM_MUTATION=yes LIVE_RULE_REVIEWED=yes bash deploy/deploy.sh promote
-                      CONFIRM_MUTATION=yes bash deploy/deploy.sh verify-production
-                  env:
-                    PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
-                    EXPECTED_SOURCE: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
-                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
-                    APP_NAME: ${{ parameters.appName }}
-                    PRODUCTION_URL: ${{ parameters.productionUrl }}
-                    STAGING_URL: ${{ parameters.stagingUrl }}
-                    POLL_TRIES: '40'   # App Service cold start after a deploy can exceed 3 minutes
-                    POLL_SLEEP: '10'
-                    APPROVED_TARGET: ${{ parameters.approvedTarget }}
+                - template: orders-deploy-step.yml
+                  parameters:
+                    displayName: Check promotion preconditions (read-only)
+                    script: LIVE_RULE_REVIEWED=yes bash deploy/deploy.sh check-promote
+                    serviceConnection: ${{ parameters.serviceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    appName: ${{ parameters.appName }}
+                    productionUrl: ${{ parameters.productionUrl }}
+                    stagingUrl: ${{ parameters.stagingUrl }}
+                    approvedTarget: ${{ parameters.approvedTarget }}
+                    expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+            deploy:
+              steps:
+                - template: orders-release-inputs.steps.yml
+                  parameters:
+                    buildProject: ${{ parameters.buildProject }}
+                    buildDefinition: ${{ parameters.buildDefinition }}
+                    buildRun: ${{ parameters.buildRun }}
+                - template: orders-deploy-step.yml
+                  parameters:
+                    displayName: Confirm the already-staged candidate (read-only; nothing is deployed)
+                    script: bash deploy/deploy.sh validate-staging
+                    serviceConnection: ${{ parameters.serviceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    appName: ${{ parameters.appName }}
+                    productionUrl: ${{ parameters.productionUrl }}
+                    stagingUrl: ${{ parameters.stagingUrl }}
+                    approvedTarget: ${{ parameters.approvedTarget }}
+                    expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+            routeTraffic:
+              steps:
+                - template: orders-release-inputs.steps.yml
+                  parameters:
+                    buildProject: ${{ parameters.buildProject }}
+                    buildDefinition: ${{ parameters.buildDefinition }}
+                    buildRun: ${{ parameters.buildRun }}
+                - template: orders-deploy-step.yml
+                  parameters:
+                    displayName: Swap staging into production
+                    script: CONFIRM_MUTATION=yes LIVE_RULE_REVIEWED=yes bash deploy/deploy.sh promote
+                    serviceConnection: ${{ parameters.serviceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    appName: ${{ parameters.appName }}
+                    productionUrl: ${{ parameters.productionUrl }}
+                    stagingUrl: ${{ parameters.stagingUrl }}
+                    approvedTarget: ${{ parameters.approvedTarget }}
+                    expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+                - template: orders-deploy-step.yml
+                  parameters:
+                    displayName: Clear the reviewed routing rule (runs only if the swap step succeeded)
+                    script: CONFIRM_MUTATION=yes bash deploy/deploy.sh clear-routing
+                    serviceConnection: ${{ parameters.serviceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    appName: ${{ parameters.appName }}
+                    productionUrl: ${{ parameters.productionUrl }}
+                    stagingUrl: ${{ parameters.stagingUrl }}
+                    approvedTarget: ${{ parameters.approvedTarget }}
+                    expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+            postRouteTraffic:
+              steps:
+                - template: orders-release-inputs.steps.yml
+                  parameters:
+                    buildProject: ${{ parameters.buildProject }}
+                    buildDefinition: ${{ parameters.buildDefinition }}
+                    buildRun: ${{ parameters.buildRun }}
+                - template: orders-deploy-step.yml
+                  parameters:
+                    displayName: Validate production and retained baseline (read-only)
+                    script: bash deploy/deploy.sh validate-production
+                    serviceConnection: ${{ parameters.serviceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    appName: ${{ parameters.appName }}
+                    productionUrl: ${{ parameters.productionUrl }}
+                    stagingUrl: ${{ parameters.stagingUrl }}
+                    approvedTarget: ${{ parameters.approvedTarget }}
+                    expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+            on:
+              failure:
+                steps:
+                  - template: orders-release-inputs.steps.yml
+                    parameters:
+                      buildProject: ${{ parameters.buildProject }}
+                      buildDefinition: ${{ parameters.buildDefinition }}
+                      buildRun: ${{ parameters.buildRun }}
+                      downloadPair: false
+                  - template: orders-deploy-step.yml
+                    parameters:
+                      displayName: Report current state (read-only; no retry, rollback or clearing)
+                      script: REPORT_CONTEXT='production promotion failed' bash deploy/deploy.sh report-state
+                      serviceConnection: ${{ parameters.serviceConnection }}
+                      resourceGroup: ${{ parameters.resourceGroup }}
+                      appName: ${{ parameters.appName }}
+                      productionUrl: ${{ parameters.productionUrl }}
+                      stagingUrl: ${{ parameters.stagingUrl }}
+                      approvedTarget: ${{ parameters.approvedTarget }}
+                      expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+                  - bash: |
+                      echo "Production promotion failed or could not be verified. The handler cannot tell whether the swap completed and performs no rollback or retry. Inspect the report; rollback is a separate, explicitly approved owner action."
+                    displayName: Failure responsibility
+              success:
+                steps:
+                  - template: orders-release-inputs.steps.yml
+                    parameters:
+                      buildProject: ${{ parameters.buildProject }}
+                      buildDefinition: ${{ parameters.buildDefinition }}
+                      buildRun: ${{ parameters.buildRun }}
+                      downloadPair: false
+                  - template: orders-deploy-step.yml
+                    parameters:
+                      displayName: Report current state (read-only)
+                      script: REPORT_CONTEXT='production promotion succeeded' bash deploy/deploy.sh report-state
+                      serviceConnection: ${{ parameters.serviceConnection }}
+                      resourceGroup: ${{ parameters.resourceGroup }}
+                      appName: ${{ parameters.appName }}
+                      productionUrl: ${{ parameters.productionUrl }}
+                      stagingUrl: ${{ parameters.stagingUrl }}
+                      approvedTarget: ${{ parameters.approvedTarget }}
+                      expectedSource: ${{ coalesce(parameters.releaseSourceCommit, '$(Build.SourceVersion)') }}
+                  - bash: |
+                      echo "Production verified: candidate in production, routing cleared, baseline retained in staging."
+                    displayName: Success responsibility

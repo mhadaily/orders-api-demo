@@ -1,17 +1,23 @@
+# Each lifecycle hook may run on a different agent/workspace, so every hook includes this
+# template: it checks out the pipeline code and (unless downloadPair is false) downloads the
+# selected release pair. Nothing is assumed to persist between hooks.
 parameters:
   - { name: buildProject, type: string }
   - { name: buildDefinition, type: string }
   - { name: buildRun, type: string }
+  - { name: downloadPair, type: boolean, default: true }
 
 steps:
+  - download: none
   - checkout: self
-  - task: DownloadPipelineArtifact@2
-    displayName: Download the selected release pair
-    inputs:
-      buildType: specific
-      project: ${{ parameters.buildProject }}
-      definition: ${{ parameters.buildDefinition }}
-      buildVersionToDownload: specific
-      pipelineId: ${{ parameters.buildRun }}
-      artifactName: orders-release-pair
-      targetPath: $(Pipeline.Workspace)/orders-release-pair
+  - ${{ if eq(parameters.downloadPair, true) }}:
+    - task: DownloadPipelineArtifact@2
+      displayName: Download the selected release pair
+      inputs:
+        buildType: specific
+        project: ${{ parameters.buildProject }}
+        definition: ${{ parameters.buildDefinition }}
+        buildVersionToDownload: specific
+        pipelineId: ${{ parameters.buildRun }}
+        artifactName: orders-release-pair
+        targetPath: $(Pipeline.Workspace)/orders-release-pair
