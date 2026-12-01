@@ -6,12 +6,13 @@ sample of production traffic, promotes by slot swap and verifies production. The
 `ci/orders-release-pair.pipeline.yml` or `.github/workflows/orders-release-pair.yml`.
 
 Pipelines: `ci/orders-stage.pipeline.yml` and `ci/orders-promote.pipeline.yml` (Azure Pipelines; the
-`gmb-orders-staging` and `gmb-orders-production` environments hold approvals), and
+staging deployment uses `gmb-orders-staging`; both production exposure and the
+later swap use `gmb-orders-production`), and
 `.github/workflows/orders-stage.yml` (staging only). `azure-pipelines.yml` (orders-api-ci) also builds the pair and, with `deployStaging=true`, stages its candidate through the same script.
 
 Safety checks: both slots must report the required stack (`DOTNETCORE|10.0` by default; the script
 never changes it); both ZIPs must match their manifests and the pair's `source-commit.txt` must equal
-`EXPECTED_SOURCE` (the pipeline's commit); URLs must match the hosts Azure reports for the app;
+`EXPECTED_SOURCE` (the selected artifact's source commit); URLs must match the hosts Azure reports for the app;
 production must serve the baseline before staging; mutations need `CONFIRM_MUTATION=yes`; promotion
 needs staging to serve the candidate with a matching `/release/build`, and a live routing rule needs
 `LIVE_RULE_REVIEWED=yes`. The promote pipeline adds a manual approval between sample and swap.
@@ -38,4 +39,17 @@ Manual use: set `RESOURCE_GROUP APP_NAME PRODUCTION_URL STAGING_URL APPROVED_TAR
 `bash deploy/deploy.sh <check-runtime|stage|validate-staging|route|promote|verify-production>`.
 
 Telemetry needs `APPLICATIONINSIGHTS_CONNECTION_STRING` on each slot; without it telemetry is off.
-Run evidence (pipeline run IDs, endpoint markers, telemetry queries) is recorded in [`deploy/RUNS.md` on the recording-evidence branch](https://dev.azure.com/globomantics-devops/globomantics-orders/_git/orders-api?path=/deploy/RUNS.md&version=GBrecording-evidence) (kept off `main` so documentation changes do not alter the built artifacts).
+Historical run evidence and its limits are in [RUNS.md](RUNS.md).
+
+Production exposure is a production change even when the candidate remains in
+the staging slot. The production environment's configured checks run before
+`LimitedExposure` and again before the later `Production` stage. A **Permit**
+prompt only authorizes this pipeline to use the logical environment; it is not
+an approver's release decision.
+
+The promotion parameter `releaseSourceCommit` defaults to this pipeline's
+commit. When promoting an already-built pair after a YAML/documentation-only
+correction, set it to that retained pair's exact source commit. The script still
+checks the selected artifact's source and digests, and both running build reports.
+Record the pipeline-code commit separately from the artifact-source commit.
+Do not rebuild or reseed a healthy pair merely to change its release controls.
