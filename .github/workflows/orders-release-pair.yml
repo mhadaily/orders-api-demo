@@ -1,0 +1,24 @@
+name: Orders release pair
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build the release pair
+        env:
+          SOURCE_REVISION: ${{ github.sha }}
+        run: bash ci/build-release-pair.sh "$RUNNER_TEMP/orders-release-pair"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orders-release-pair
+          path: ${{ runner.temp }}/orders-release-pair/
+          if-no-files-found: error

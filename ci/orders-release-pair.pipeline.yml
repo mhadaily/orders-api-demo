@@ -1,0 +1,28 @@
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - checkout: self
+
+  - task: UseDotNet@2
+    displayName: Use .NET SDK 10
+    inputs:
+      packageType: sdk
+      useGlobalJson: true
+
+  - bash: |
+      set -euo pipefail
+      bash ci/build-release-pair.sh "$(Build.ArtifactStagingDirectory)/orders-release-pair"
+    displayName: Build the release pair
+    workingDirectory: $(Build.SourcesDirectory)
+    env:
+      SOURCE_REVISION: $(Build.SourceVersion)
+
+  - task: PublishPipelineArtifact@1
+    displayName: Publish the selected release pair
+    inputs:
+      targetPath: $(Build.ArtifactStagingDirectory)/orders-release-pair
+      artifact: orders-release-pair

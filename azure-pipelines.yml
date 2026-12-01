@@ -1,7 +1,12 @@
 # Entry point bound to the saved pipeline `orders-api-ci`.
-# Both options default to false, so a manual run is build-only: it restores,
-# builds, runs the Orders.Checks console check and publishes the `orders-api-web`
-# artifact. It does not publish a feed package or deploy.
+# Restores, builds, runs the Orders.Checks console check and publishes the
+# `orders-api-web` and `orders-release-pair` artifacts. Both options default to
+# false, so a push only builds. With deployStaging=true it also stages the candidate
+# of THIS build to the staging slot (deploy/deploy.sh stage + validate-staging) after
+# the approvals on environment gmb-orders-staging. It never routes traffic, swaps or
+# promotes: that is orders-promote, which has a manual review gate.
+# Do not enable deployStaging for a commit already staged by orders-stage:
+# deploy.sh refuses to redeploy over a staged candidate.
 # Pull request validation for Azure Repos is a branch policy on `main`,
 # not a `pr:` trigger in this file.
 trigger:
@@ -24,27 +29,40 @@ stages:
 
 - ${{ if eq(parameters.deployStaging, true) }}:
   - stage: Staging
-    displayName: Move orders-api to staging
+    displayName: Stage the candidate (staging slot only)
     dependsOn: Build
     condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
     jobs:
-    - deployment: DeployOrders
-      timeoutInMinutes: 15
+    - deployment: StageOrders
+      timeoutInMinutes: 20
       pool:
         vmImage: ubuntu-24.04
-      environment: staging
+      environment: gmb-orders-staging
       strategy:
         runOnce:
           deploy:
             steps:
+            - checkout: self
             - download: current
-              artifact: orders-api-web
-            # `sc-globomantics-orders-azure` is a PROPOSED service-connection alias,
-            # not a confirmed resource. Module 1 never enables deployStaging.
-            - task: AzureWebApp@1
+              artifact: orders-release-pair
+            - task: AzureCLI@2
+              displayName: Stage and validate the candidate from this build
               inputs:
                 azureSubscription: sc-globomantics-orders-azure
-                appType: webAppLinux
-                # Illustrative scenario name only; verify the app and runtime before enabling deployStaging. [VERIFY: V01]
-                appName: app-globomantics-orders-stg
-                package: $(Pipeline.Workspace)/orders-api-web
+                scriptType: bash
+                scriptLocation: inlineScript
+                inlineScript: |
+                  set -euo pipefail
+                  bash deploy/deploy.sh check-runtime
+                  CONFIRM_MUTATION=yes bash deploy/deploy.sh stage
+                  bash deploy/deploy.sh validate-staging
+              env:
+                PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
+                EXPECTED_SOURCE: $(Build.SourceVersion)
+                RESOURCE_GROUP: rg-ps-release-rollback
+                APP_NAME: gmb-orders-ps-mh-2026
+                PRODUCTION_URL: https://gmb-orders-ps-mh-2026.azurewebsites.net
+                STAGING_URL: https://gmb-orders-ps-mh-2026-staging.azurewebsites.net
+                POLL_TRIES: '40'   # App Service cold start after a deploy can exceed 3 minutes
+                POLL_SLEEP: '10'
+                APPROVED_TARGET: rg-ps-release-rollback/gmb-orders-ps-mh-2026

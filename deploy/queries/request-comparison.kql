@@ -1,0 +1,22 @@
+// Application Insights component Logs, not workspace AppRequests.
+// Replace both placeholders with the actual fixed exposure window.
+// Compare the result with your policy; this query does not approve a release.
+let WindowStart = datetime(<WINDOW_START_UTC>);
+let WindowEnd = datetime(<WINDOW_END_UTC>);
+let QueryTime = now();
+requests
+| where timestamp >= WindowStart and timestamp < WindowEnd
+| where cloud_RoleName == "gmb-orders-api"
+| extend Path = tostring(parse_url(url).Path)
+| where Path in ("/release", "/orders/validate")
+| extend ReleaseId = tostring(customDimensions.releaseId)
+| extend Operation = iff(Path == "/release", "release-marker", "order-validation")
+| summarize
+    RepresentedRequests = sum(itemCount),
+    RepresentedFailures = sumif(itemCount, success == false),
+    UnknownSuccess = countif(isnull(success)),
+    FirstObservedUtc = min(timestamp),
+    LastObservedUtc = max(timestamp)
+  by ReleaseId, Operation
+| extend AgeAtQueryMin = datetime_diff("second", QueryTime, LastObservedUtc) / 60.0
+| order by ReleaseId asc, Operation asc

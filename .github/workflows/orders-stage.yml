@@ -1,0 +1,45 @@
+name: Orders staging alternative
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Run ID of the Orders release-pair build on this commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    environment: gmb-orders-staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: orders-release-pair
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/orders-release-pair
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Stage and validate the selected candidate
+        env:
+          PAIR_DIR: ${{ runner.temp }}/orders-release-pair
+          EXPECTED_SOURCE: ${{ github.sha }}
+          RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+          APP_NAME: ${{ vars.APP_NAME }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          STAGING_URL: ${{ vars.STAGING_URL }}
+          APPROVED_TARGET: ${{ vars.APPROVED_TARGET }}
+        run: |
+          set -euo pipefail
+          bash deploy/deploy.sh check-runtime
+          CONFIRM_MUTATION=yes bash deploy/deploy.sh stage
+          bash deploy/deploy.sh validate-staging
