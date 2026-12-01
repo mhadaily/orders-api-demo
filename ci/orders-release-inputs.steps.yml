@@ -1,0 +1,17 @@
+parameters:
+  - { name: buildProject, type: string }
+  - { name: buildDefinition, type: string }
+  - { name: buildRun, type: string }
+
+steps:
+  - checkout: self
+  - task: DownloadPipelineArtifact@2
+    displayName: Download the selected release pair
+    inputs:
+      buildType: specific
+      project: ${{ parameters.buildProject }}
+      definition: ${{ parameters.buildDefinition }}
+      buildVersionToDownload: specific
+      pipelineId: ${{ parameters.buildRun }}
+      artifactName: orders-release-pair
+      targetPath: $(Pipeline.Workspace)/orders-release-pair

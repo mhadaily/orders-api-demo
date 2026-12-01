@@ -1,0 +1,105 @@
+trigger: none
+pr: none
+
+parameters:
+  - { name: serviceConnection, type: string }
+  - { name: buildProject, type: string }
+  - { name: buildDefinition, type: string }
+  - { name: buildRun, type: string }
+  - { name: resourceGroup, type: string }
+  - { name: appName, type: string }
+  - { name: productionUrl, type: string }
+  - { name: stagingUrl, type: string }
+  - { name: approvedTarget, type: string }
+  - { name: reviewApprovers, type: string }
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: LimitedExposure
+    jobs:
+      - deployment: RouteSample
+        environment: gmb-orders-staging
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - template: orders-release-inputs.steps.yml
+                  parameters:
+                    buildProject: ${{ parameters.buildProject }}
+                    buildDefinition: ${{ parameters.buildDefinition }}
+                    buildRun: ${{ parameters.buildRun }}
+                - task: AzureCLI@2
+                  displayName: Route and observe a limited sample
+                  inputs:
+                    azureSubscription: ${{ parameters.serviceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      [[ "$REVIEW_APPROVERS" =~ [^[:space:]] ]] || { echo "A named review approver is required before exposure" >&2; exit 1; }
+                      bash deploy/deploy.sh validate-staging
+                      CONFIRM_MUTATION=yes PERCENT=10 SAMPLES=20 bash deploy/deploy.sh route
+                    env:
+                      PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
+                      EXPECTED_SOURCE: $(Build.SourceVersion)
+                      RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                      APP_NAME: ${{ parameters.appName }}
+                      PRODUCTION_URL: ${{ parameters.productionUrl }}
+                      STAGING_URL: ${{ parameters.stagingUrl }}
+                      APPROVED_TARGET: ${{ parameters.approvedTarget }}
+                      REVIEW_APPROVERS: ${{ parameters.reviewApprovers }}
+
+  - stage: ReviewExposure
+    dependsOn: LimitedExposure
+    condition: succeeded()
+    jobs:
+      - job: Review
+        pool: server
+        timeoutInMinutes: 65
+        steps:
+          - task: ManualValidation@1
+            timeoutInMinutes: 60
+            inputs:
+              notifyUsers: ${{ parameters.reviewApprovers }}
+              approvers: ${{ parameters.reviewApprovers }}
+              allowApproversToApproveTheirOwnRuns: false
+              onTimeout: reject
+              instructions: Review the sample and the application telemetry for baseline and candidate. Resume only if the candidate is acceptable. Rejection or timeout does not clear the traffic rule; an authorized operator must contain it (az webapp traffic-routing clear).
+
+  - stage: Production
+    dependsOn: ReviewExposure
+    condition: succeeded()
+    jobs:
+      - deployment: PromoteOrders
+        environment: gmb-orders-production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - template: orders-release-inputs.steps.yml
+                  parameters:
+                    buildProject: ${{ parameters.buildProject }}
+                    buildDefinition: ${{ parameters.buildDefinition }}
+                    buildRun: ${{ parameters.buildRun }}
+                - task: AzureCLI@2
+                  displayName: Promote and verify Orders API
+                  inputs:
+                    azureSubscription: ${{ parameters.serviceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      CONFIRM_MUTATION=yes LIVE_RULE_REVIEWED=yes bash deploy/deploy.sh promote
+                      CONFIRM_MUTATION=yes bash deploy/deploy.sh verify-production
+                    env:
+                      PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
+                      EXPECTED_SOURCE: $(Build.SourceVersion)
+                      RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                      APP_NAME: ${{ parameters.appName }}
+                      PRODUCTION_URL: ${{ parameters.productionUrl }}
+                      STAGING_URL: ${{ parameters.stagingUrl }}
+                      APPROVED_TARGET: ${{ parameters.approvedTarget }}

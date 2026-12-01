@@ -6,8 +6,6 @@ parameters:
   - { name: buildProject, type: string }
   - { name: buildDefinition, type: string }
   - { name: buildRun, type: string }
-  - { name: policyFile, type: string }
-  - { name: recordFile, type: string }
   - { name: resourceGroup, type: string }
   - { name: appName, type: string }
   - { name: productionUrl, type: string }
@@ -32,8 +30,6 @@ stages:
                     buildProject: ${{ parameters.buildProject }}
                     buildDefinition: ${{ parameters.buildDefinition }}
                     buildRun: ${{ parameters.buildRun }}
-                    policyFile: ${{ parameters.policyFile }}
-                    recordFile: ${{ parameters.recordFile }}
                 - task: AzureCLI@2
                   displayName: Stage and validate the selected candidate
                   inputs:
@@ -42,18 +38,14 @@ stages:
                     scriptLocation: inlineScript
                     inlineScript: |
                       set -euo pipefail
-                      cd "$BUILD_SOURCESDIRECTORY/release-flow/module-03-staging-and-comparing-releases"
-                      bash scripts/prepare-pipeline-inputs.sh
-                      bash scripts/01-check-runtime.sh
-                      CONFIRM_MUTATION=yes bash scripts/21-stage-candidate.sh
-                      bash scripts/22-validate-staging.sh
-                      printf 'STAGING_VALIDATED_UTC=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-                  env:
-                    PIPELINE_PAIR: $(Pipeline.Workspace)/orders-release-pair
-                    PIPELINE_POLICY: $(releasePolicy.secureFilePath)
-                    RELEASE_RECORD: $(releaseRecord.secureFilePath)
-                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
-                    APP_NAME: ${{ parameters.appName }}
-                    PRODUCTION_URL: ${{ parameters.productionUrl }}
-                    STAGING_URL: ${{ parameters.stagingUrl }}
-                    APPROVED_TARGET: ${{ parameters.approvedTarget }}
+                      bash deploy/deploy.sh check-runtime
+                      CONFIRM_MUTATION=yes bash deploy/deploy.sh stage
+                      bash deploy/deploy.sh validate-staging
+                    env:
+                      PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
+                      EXPECTED_SOURCE: $(Build.SourceVersion)
+                      RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                      APP_NAME: ${{ parameters.appName }}
+                      PRODUCTION_URL: ${{ parameters.productionUrl }}
+                      STAGING_URL: ${{ parameters.stagingUrl }}
+                      APPROVED_TARGET: ${{ parameters.approvedTarget }}
