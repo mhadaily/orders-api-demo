@@ -1,0 +1,176 @@
+{
+  "schema": "captures-manifest/1",
+  "module": "module-03-staging-and-comparing-releases",
+  "state": "PENDING - no capture exists. Used ONLY if no slot-capable plan/endpoints are available at recording time; otherwise run the live beats instead. No image has been generated, mocked, redrawn or substituted. An entry may become 'captured' only after a genuine, sanctioned, dated PNG exists and its metadata is filled in.",
+  "minimumDimensions": {
+    "width": 960,
+    "height": 540,
+    "note": "Legibility floor chosen for this repo, not a platform rule."
+  },
+  "statusValues": [
+    "pending",
+    "captured"
+  ],
+  "evidenceKinds": [
+    "live-terminal-output",
+    "existing-resource-view"
+  ],
+  "captures": [
+    {
+      "file": "production-baseline-marker.png",
+      "status": "pending",
+      "recordingBeat": "Clip 2 step 2.1 / 3.3",
+      "comparisonPoint": "Production /release answering orders-baseline with HTTP 200.",
+      "requiredVisible": [
+        "Terminal or browser view of GET <production>/release showing exactly orders-baseline and HTTP 200",
+        "Capture date as a visible label (YYYY-MM-DD)",
+        "UTC times where the beat prints them"
+      ],
+      "notAcceptable": [
+        "Generated, mocked-up or redrawn output",
+        "Anything not produced by a real run against a real slot-capable app",
+        "Subscription IDs, tenant IDs, tokens, keys or personal data visible",
+        "Illustrative expected output presented as observed"
+      ],
+      "capture": {
+        "capturedOn": null,
+        "capturedBy": null,
+        "evidenceKind": null,
+        "sourceReference": null,
+        "sha256": null,
+        "width": null,
+        "height": null
+      }
+    },
+    {
+      "file": "staging-slot-list.png",
+      "status": "pending",
+      "recordingBeat": "Clip 2 step 2.2",
+      "comparisonPoint": "The staging slot as a separate live app with its own host name.",
+      "requiredVisible": [
+        "az webapp deployment slot list table, or portal Deployment slots blade, showing a staging row with host name and Running state",
+        "Capture date as a visible label (YYYY-MM-DD)",
+        "UTC times where the beat prints them"
+      ],
+      "notAcceptable": [
+        "Generated, mocked-up or redrawn output",
+        "Anything not produced by a real run against a real slot-capable app",
+        "Subscription IDs, tenant IDs, tokens, keys or personal data visible",
+        "Illustrative expected output presented as observed"
+      ],
+      "capture": {
+        "capturedOn": null,
+        "capturedBy": null,
+        "evidenceKind": null,
+        "sourceReference": null,
+        "sha256": null,
+        "width": null,
+        "height": null
+      }
+    },
+    {
+      "file": "staging-candidate-validation.png",
+      "status": "pending",
+      "recordingBeat": "Clip 2 steps 4.1-4.3",
+      "comparisonPoint": "Staging identity, readiness and semantic check on the staging endpoint.",
+      "requiredVisible": [
+        "Terminal showing /release=orders-candidate, /health/ready HTTP 200 and /orders/validate HTTP 200 with valid true",
+        "Capture date as a visible label (YYYY-MM-DD)",
+        "UTC times where the beat prints them"
+      ],
+      "notAcceptable": [
+        "Generated, mocked-up or redrawn output",
+        "Anything not produced by a real run against a real slot-capable app",
+        "Subscription IDs, tenant IDs, tokens, keys or personal data visible",
+        "Illustrative expected output presented as observed"
+      ],
+      "capture": {
+        "capturedOn": null,
+        "capturedBy": null,
+        "evidenceKind": null,
+        "sourceReference": null,
+        "sha256": null,
+        "width": null,
+        "height": null
+      }
+    },
+    {
+      "file": "routing-sample-counts.png",
+      "status": "pending",
+      "recordingBeat": "Clip 3 steps 2.1-2.2",
+      "comparisonPoint": "Routing rule staging=10 and the 20-request count by marker.",
+      "requiredVisible": [
+        "Terminal showing the traffic-routing set output and the sort|uniq -c counts with both markers",
+        "Capture date as a visible label (YYYY-MM-DD)",
+        "UTC times where the beat prints them"
+      ],
+      "notAcceptable": [
+        "Generated, mocked-up or redrawn output",
+        "Anything not produced by a real run against a real slot-capable app",
+        "Subscription IDs, tenant IDs, tokens, keys or personal data visible",
+        "Illustrative expected output presented as observed"
+      ],
+      "capture": {
+        "capturedOn": null,
+        "capturedBy": null,
+        "evidenceKind": null,
+        "sourceReference": null,
+        "sha256": null,
+        "width": null,
+        "height": null
+      }
+    },
+    {
+      "file": "swap-result-markers.png",
+      "status": "pending",
+      "recordingBeat": "Clip 3 steps 4, 6.1, 6.2",
+      "comparisonPoint": "After the swap: production=orders-candidate, staging=orders-baseline, swap start/end UTC.",
+      "requiredVisible": [
+        "Terminal showing swap start/end timestamps and both /release bodies",
+        "Capture date as a visible label (YYYY-MM-DD)",
+        "UTC times where the beat prints them"
+      ],
+      "notAcceptable": [
+        "Generated, mocked-up or redrawn output",
+        "Anything not produced by a real run against a real slot-capable app",
+        "Subscription IDs, tenant IDs, tokens, keys or personal data visible",
+        "Illustrative expected output presented as observed"
+      ],
+      "capture": {
+        "capturedOn": null,
+        "capturedBy": null,
+        "evidenceKind": null,
+        "sourceReference": null,
+        "sha256": null,
+        "width": null,
+        "height": null
+      }
+    },
+    {
+      "file": "pinned-client-check.png",
+      "status": "pending",
+      "recordingBeat": "Clip 3 step 8",
+      "comparisonPoint": "A request carrying x-ms-routing-name=staging reaching the slot named staging.",
+      "requiredVisible": [
+        "Terminal showing the --cookie request and the marker returned",
+        "Capture date as a visible label (YYYY-MM-DD)",
+        "UTC times where the beat prints them"
+      ],
+      "notAcceptable": [
+        "Generated, mocked-up or redrawn output",
+        "Anything not produced by a real run against a real slot-capable app",
+        "Subscription IDs, tenant IDs, tokens, keys or personal data visible",
+        "Illustrative expected output presented as observed"
+      ],
+      "capture": {
+        "capturedOn": null,
+        "capturedBy": null,
+        "evidenceKind": null,
+        "sourceReference": null,
+        "sha256": null,
+        "width": null,
+        "height": null
+      }
+    }
+  ]
+}

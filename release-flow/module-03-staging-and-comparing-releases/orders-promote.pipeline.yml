@@ -1,0 +1,115 @@
+trigger: none
+pr: none
+
+parameters:
+  - { name: serviceConnection, type: string }
+  - { name: buildProject, type: string }
+  - { name: buildDefinition, type: string }
+  - { name: buildRun, type: string }
+  - { name: policyFile, type: string }
+  - { name: recordFile, type: string }
+  - { name: resourceGroup, type: string }
+  - { name: appName, type: string }
+  - { name: productionUrl, type: string }
+  - { name: stagingUrl, type: string }
+  - { name: approvedTarget, type: string }
+  - { name: reviewApprovers, type: string }
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: LimitedExposure
+    jobs:
+      - job: RouteSample
+        steps:
+          - template: orders-release-inputs.steps.yml
+            parameters:
+              buildProject: ${{ parameters.buildProject }}
+              buildDefinition: ${{ parameters.buildDefinition }}
+              buildRun: ${{ parameters.buildRun }}
+              policyFile: ${{ parameters.policyFile }}
+              recordFile: ${{ parameters.recordFile }}
+          - task: AzureCLI@2
+            displayName: Route and observe a limited sample
+            inputs:
+              azureSubscription: ${{ parameters.serviceConnection }}
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                [[ "$REVIEW_APPROVERS" =~ [^[:space:]] ]] || { echo "A named review approver is required before exposure" >&2; exit 1; }
+                cd "$BUILD_SOURCESDIRECTORY/release-flow/module-03-staging-and-comparing-releases"
+                bash scripts/prepare-pipeline-inputs.sh
+                printf 'ROUTING_ACTION_STARTED_UTC=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                CONFIRM_MUTATION=yes PERCENT=10 SAMPLES=20 bash scripts/30-route-sample.sh
+                printf 'SAMPLE_FINISHED_UTC=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            env:
+              PIPELINE_PAIR: $(Pipeline.Workspace)/orders-release-pair
+              PIPELINE_POLICY: $(releasePolicy.secureFilePath)
+              RELEASE_RECORD: $(releaseRecord.secureFilePath)
+              RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+              APP_NAME: ${{ parameters.appName }}
+              PRODUCTION_URL: ${{ parameters.productionUrl }}
+              STAGING_URL: ${{ parameters.stagingUrl }}
+              APPROVED_TARGET: ${{ parameters.approvedTarget }}
+              REVIEW_APPROVERS: ${{ parameters.reviewApprovers }}
+
+  - stage: ReviewExposure
+    dependsOn: LimitedExposure
+    condition: succeeded()
+    jobs:
+      - job: Review
+        pool: server
+        timeoutInMinutes: 65
+        steps:
+          - task: ManualValidation@1
+            timeoutInMinutes: 60
+            inputs:
+              notifyUsers: ${{ parameters.reviewApprovers }}
+              approvers: ${{ parameters.reviewApprovers }}
+              allowApproversToApproveTheirOwnRuns: false
+              onTimeout: reject
+              instructions: Review the owner-approved policy and actual sample and telemetry evidence. Resume only if the policy permits promotion. Rejection or timeout does not clear the traffic rule; an authorized operator must contain it.
+
+  - stage: Production
+    dependsOn: ReviewExposure
+    condition: succeeded()
+    jobs:
+      - deployment: PromoteOrders
+        environment: gmb-orders-production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - template: orders-release-inputs.steps.yml
+                  parameters:
+                    buildProject: ${{ parameters.buildProject }}
+                    buildDefinition: ${{ parameters.buildDefinition }}
+                    buildRun: ${{ parameters.buildRun }}
+                    policyFile: ${{ parameters.policyFile }}
+                    recordFile: ${{ parameters.recordFile }}
+                - task: AzureCLI@2
+                  displayName: Promote and verify Orders API
+                  inputs:
+                    azureSubscription: ${{ parameters.serviceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      cd "$BUILD_SOURCESDIRECTORY/release-flow/module-03-staging-and-comparing-releases"
+                      bash scripts/prepare-pipeline-inputs.sh
+                      printf 'PROMOTION_DECISION_OBSERVED_UTC=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                      CONFIRM_MUTATION=yes LIVE_RULE_REVIEWED=yes bash scripts/31-promote-candidate.sh
+                      CONFIRM_MUTATION=yes bash scripts/32-verify-production.sh
+                      printf 'PRODUCTION_VERIFIED_UTC=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                  env:
+                    PIPELINE_PAIR: $(Pipeline.Workspace)/orders-release-pair
+                    PIPELINE_POLICY: $(releasePolicy.secureFilePath)
+                    RELEASE_RECORD: $(releaseRecord.secureFilePath)
+                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                    APP_NAME: ${{ parameters.appName }}
+                    PRODUCTION_URL: ${{ parameters.productionUrl }}
+                    STAGING_URL: ${{ parameters.stagingUrl }}
+                    APPROVED_TARGET: ${{ parameters.approvedTarget }}
