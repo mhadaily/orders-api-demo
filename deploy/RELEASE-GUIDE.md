@@ -41,6 +41,13 @@ pipeline. `ci/build-release-pair.sh` invokes the Python/.NET pair builder.
 `deploy/deploy.sh` performs the Azure CLI work. YAML orchestration by itself
 does not deploy the application.
 
+These deployment jobs currently use `runOnce.deploy` for the script calls.
+The optional `preDeploy`, `routeTraffic`, `postRouteTraffic` and outcome hooks
+are not separate phases in these YAML files: their relevant responsibilities
+are implemented by the script's prechecks, Azure operations and postchecks.
+See [Lifecycle hooks in this implementation](README.md#lifecycle-hooks-in-this-implementation).
+Hook names do not implement validation or automatic rollback.
+
 Choose either `orders-api-ci` with staging enabled or the separate
 build-then-stage path. Do not stage both; the script refuses a second deployment
 over an existing candidate.
@@ -253,6 +260,35 @@ A successful production task swaps once, clears routing, verifies production
 candidate/staging baseline with matching running build reports, and executes the
 fixed business request. Preserve `PROMOTED_UTC`, `PRODUCTION_VERIFIED_UTC`,
 both markers, routing verification and actual decisions.
+
+### If the swap completed but verification failed
+
+Keep the failed run as evidence; do not retry its swap blindly. If production
+is still expected to contain the promoted candidate, the read-only inspection
+below performs no deployment, route clear or swap. Do not run it after reverting
+to the baseline: its expected production state is candidate.
+
+Use the exact pair downloaded from the selected build in step 1. Set `PAIR_DIR`
+to its actual extracted folder (the Downloads location below is an example).
+Keep the resource/URL variables from Select your context:
+
+```bash
+export PAIR_DIR="$HOME/Downloads/orders-release-pair"
+```
+
+```bash
+export EXPECTED_SOURCE="$ARTIFACT_SOURCE"
+```
+
+```bash
+bash deploy/deploy.sh validate-production
+```
+
+It fails closed on active/unreadable routing, wrong identity/build, readiness
+or business failure. A successful later observation does not change the
+historical run's result. The 30-second diagnostic timeout is not a latency SLO.
+See [README.md](README.md#checking-an-already-completed-swap-without-repeating-it)
+for exact behavior and [RUNS.md](RUNS.md) for the recorded failed attempt.
 
 ## Stop, containment and recording
 
