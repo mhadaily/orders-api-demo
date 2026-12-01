@@ -13,6 +13,10 @@
   <PropertyGroup Condition="'$(ReleaseVariant)' == 'candidate'">
     <DefineConstants>$(DefineConstants);CANDIDATE_RULES</DefineConstants>
   </PropertyGroup>
+  <!-- Opt-in teaching defect (USD-only). Never set for the Module 3 healthy pair. -->
+  <PropertyGroup Condition="'$(SeededDefect)' == 'true'">
+    <DefineConstants>$(DefineConstants);SEEDED_DEFECT</DefineConstants>
+  </PropertyGroup>
   <Target Name="ValidateReleaseVariant" BeforeTargets="CoreCompile" Condition="'$(ReleaseVariant)' != '' AND '$(ReleaseVariant)' != 'baseline' AND '$(ReleaseVariant)' != 'candidate'">
     <Error Text="ReleaseVariant must be 'baseline' or 'candidate' (got '$(ReleaseVariant)')." />
   </Target>
