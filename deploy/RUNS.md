@@ -1,5 +1,36 @@
 # Orders API deployment evidence
 
+## Run 77 swapped, then failed a later smoke probe — 2026-12-01
+
+[Promotion run 77](https://dev.azure.com/globomantics-devops/globomantics-orders/_build/results?buildId=77)
+used release-control source `f2663d6abdc1a481e92c2cdd92779b61b8a060e5`
+and retained pair build 68/source `8f84da37465e1779c92bcb537f149d7273cda42b`.
+Exposure and manual review completed. Its production task performed a real
+swap and logged `PROMOTED_UTC=2026-12-01T20:30:58Z`.
+
+The task later logged production candidate identity/build verification at
+20:34:34 UTC. That message did not include business validation. The subsequent
+fixed-order POST exceeded its 10-second curl timeout and exited 28 before the
+final staging check or `PRODUCTION_VERIFIED_UTC`. Run 77 therefore remains
+**failed**, even though its swap took effect.
+
+A separate subsequent observation returned production candidate and HTTP 200
+`valid:true`, but the requests took about 12 seconds. A later read-only check
+with the corrected 30-second diagnostic bound timed out on `/release`; it did
+not complete validation. These are individual observations, not proof of
+acceptable performance or a successful release.
+
+The owner subsequently reported reverting the swap while the app was still
+starting, and requested no further live checks. No post-reversal endpoint
+state is asserted here. No second swap, redeployment or restart was performed
+as part of the diagnostic correction.
+
+The script now distinguishes identity/build checks from business validation,
+reports endpoint-specific transport failures, and provides read-only
+`validate-production` for an **already-promoted** candidate. Do not run that
+command as a baseline-state check or rerun promotion merely to repair the
+historical result. See [README.md](README.md) for its exact preconditions.
+
 ## Verified staging release, 2026-12-01
 
 | Item | Observed value |

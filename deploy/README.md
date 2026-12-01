@@ -40,6 +40,32 @@ There is no pipeline for seed or rollback.
 Manual use: set `RESOURCE_GROUP APP_NAME PRODUCTION_URL STAGING_URL APPROVED_TARGET PAIR_DIR EXPECTED_SOURCE`, then
 `bash deploy/deploy.sh <check-runtime|stage|validate-staging|route|promote|verify-production>`.
 
+## Checking an already-completed swap without repeating it
+
+If a swap completed but a later probe failed, **do not rerun promotion**.
+With `RESOURCE_GROUP APP_NAME PRODUCTION_URL STAGING_URL PAIR_DIR EXPECTED_SOURCE`
+set for the retained pair, run:
+
+```bash
+bash deploy/deploy.sh validate-production
+```
+
+This command only reads Azure routing and application endpoints. It never clears
+routing, deploys or swaps, and needs neither mutation-confirmation variable.
+It fails if routing is active or unreadable; an authorized operator must resolve
+that separately. Success requires production candidate identity, matching build
+files and rules, readiness and the fixed USD order, plus the retained baseline's
+identity/build in staging. `verify-production` remains the pipeline action that
+clears routing before performing those checks.
+
+Identity/build success is logged separately from business validation. Diagnostic
+requests have a bounded 30-second timeout and report the failing endpoint and curl
+status. There are no automatic business-request retries; route sampling retains
+its separate 10-second per-request bound and 180-second sampling deadline.
+Thirty seconds is a diagnostic timeout, **not an accepted latency SLO**.
+Any later successful inspection is separate evidence: it does not turn a failed
+historical pipeline run green or establish acceptable performance.
+
 Telemetry needs `APPLICATIONINSIGHTS_CONNECTION_STRING` on each slot; without it telemetry is off.
 Historical run evidence and its limits are in [RUNS.md](RUNS.md).
 
@@ -55,6 +81,17 @@ correction, set it to that retained pair's exact source commit. The script still
 checks the selected artifact's source and digests, and both running build reports.
 Record the pipeline-code commit separately from the artifact-source commit.
 Do not rebuild or reseed a healthy pair merely to change its release controls.
+
+## Lifecycle hooks in this implementation
+
+The stage and promote deployment jobs currently put their script calls under
+`runOnce.deploy`. The other hooks (`preDeploy`, `routeTraffic`,
+`postRouteTraffic`, and `on: success/failure`) are optional. Here the script
+performs the prechecks, Azure operation and postchecks in sequence instead of
+exposing them as separate YAML hooks. Environment checks and the independent
+review still apply. This is valid YAML, but it does not demonstrate the
+separate-hook layout from the lifecycle reference. Hook consolidation did not
+cause the HTTP timeout described in [RUNS.md](RUNS.md).
 
 ## Bounded exposure observation
 

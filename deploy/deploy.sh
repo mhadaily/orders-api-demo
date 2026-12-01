@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Orders API slot deployment: check-runtime | stage | validate-staging | route | promote | verify-production
+# Orders API slot deployment: check-runtime | stage | validate-staging | route | promote | verify-production | validate-production
 #                              | seed-baseline production|staging | rollback
 # Inputs (environment): RESOURCE_GROUP APP_NAME PRODUCTION_URL STAGING_URL  PAIR_DIR (built release pair)
 #   EXPECTED_SOURCE (commit the pair must have been built from; pipelines always set it)
@@ -58,11 +58,21 @@ verify_pair() { # zip digests match manifests; pair built from EXPECTED_SOURCE
   echo "pair verified: both zips match their manifests; source $EXPECTED_SOURCE"
 }
 
-marker() { curl --fail --silent --show-error --max-time 10 "$1/release" | tr -d '\r\n '; }
+request() { # <url> [curl options]: diagnostic bound, not a latency acceptance threshold
+  local url="$1" out rc; shift
+  if out="$(curl -q --silent --show-error --max-time 30 "$@" "$url")"; then
+    printf '%s' "$out"
+  else
+    rc=$?
+    die "$url request failed (curl exit $rc; 30-second limit). Inspect the current slot state; do not blindly retry a deployment or swap."
+  fi
+}
+
+marker() { request "$1/release" --fail | tr -d '\r\n '; }
 need_marker() { local got; got="$(marker "$1")" || got=""; [ "$got" = "$2" ] || die "$3 reports '${got:0:40}', expected $2"; echo "$3 reports $2"; }
 
 build_matches() { # <url> <baseline|candidate>: app's /release/build equals the manifest (self-report of selected files)
-  curl --fail --silent --show-error --max-time 10 "$1/release/build" | python3 -c '
+  request "$1/release/build" --fail | python3 -c '
 import json,sys
 m=json.load(open(sys.argv[1])); want="orders-"+sys.argv[2]
 try: l=json.loads(sys.stdin.read())
@@ -77,9 +87,9 @@ print("matches manifest (%d files)"%len(m["files"]))' "$PAIR_DIR/orders-$2.files
 
 validate_site() { # <url> <expected-release>
   local out code body
-  [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1/health/ready")" = 200 ] || die "$1/health/ready is not HTTP 200"
+  [ "$(request "$1/health/ready" -o /dev/null -w '%{http_code}')" = 200 ] || die "$1/health/ready is not HTTP 200"
   need_marker "$1" "$2" "$1"
-  out="$(curl -s --max-time 10 -w '\n%{http_code}' -H 'Content-Type: application/json' --data @"$FIXTURE" "$1/orders/validate")"
+  out="$(request "$1/orders/validate" -w '\n%{http_code}' -H 'Content-Type: application/json' --data @"$FIXTURE")" || return 1
   code="${out##*$'\n'}"; body="${out%$'\n'*}"; echo "validate: HTTP $code $body"
   [ "$code" = 200 ] && printf '%s' "$body" | grep -q '"valid":true' || die "fixed USD order must be HTTP 200 valid:true"
 }
@@ -117,7 +127,7 @@ wait_for() { # <url> <baseline|candidate> <label>: bounded READ-ONLY polling aft
     sleep "${POLL_SLEEP:-10}"
   done
   [ -n "$ok" ] || die "$3 did not verify as $m (marker plus matching /release/build) after the bounded wait. Not retrying. Inspect by hand."
-  echo "$3 verified as $m"
+  echo "$3 identity/build verified as $m (business validation is separate)"
 }
 
 cmd="${1:-}"; shift || true
@@ -197,9 +207,14 @@ case "$cmd" in
     [ "$rc" = 0 ] || [ "${LIVE_RULE_REVIEWED:-}" = yes ] || die "a routing rule is live; review it, then LIVE_RULE_REVIEWED=yes (verify-production clears it after the swap)"
     az webapp deployment slot swap -g "$RESOURCE_GROUP" -n "$APP_NAME" --slot staging --target-slot production
     echo "PROMOTED_UTC=$(utc)" ;;
-  verify-production)
-    load_inputs mutating; verify_pair; confirm "clear all routing rules and verify production"
-    az webapp traffic-routing clear -g "$RESOURCE_GROUP" -n "$APP_NAME"
+  verify-production|validate-production)
+    if [ "$cmd" = verify-production ]; then
+      load_inputs mutating; verify_pair; confirm "clear all routing rules and verify production"
+      az webapp traffic-routing clear -g "$RESOURCE_GROUP" -n "$APP_NAME"
+    else
+      load_inputs; verify_pair
+      echo "READ-ONLY: checking the already-promoted application; no deployment, swap or routing changes"
+    fi
     rc=0; routing_state || rc=$?; [ "$rc" = 0 ] || die "routing rule remains or output unreadable (code $rc)"
     wait_for "$PRODUCTION_URL" candidate production; validate_site "$PRODUCTION_URL" "$CAND"
     wait_for "$STAGING_URL" baseline "staging (retained baseline)"
@@ -233,5 +248,5 @@ case "$cmd" in
     wait_for "$PRODUCTION_URL" baseline production; validate_site "$PRODUCTION_URL" "$BASE"
     wait_for "$STAGING_URL" candidate "staging (candidate kept for investigation)"
     echo "ROLLED_BACK_UTC=$(utc)  Not restored by a swap: data the candidate wrote outside the app, slot-sticky settings." ;;
-  *) echo "usage: deploy.sh check-runtime|stage|validate-staging|route|promote|verify-production|seed-baseline production|staging|rollback" >&2; exit 2 ;;
+  *) echo "usage: deploy.sh check-runtime|stage|validate-staging|route|promote|verify-production|validate-production|seed-baseline production|staging|rollback" >&2; exit 2 ;;
 esac
