@@ -14,6 +14,7 @@ release-pair/
 .azure/
 release-record.json
 validation-policy.md
+!/deploy/validation-policy.md
 evidence/
 *.log
 .DS_Store

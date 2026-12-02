@@ -4,6 +4,9 @@ Compare the **already deployed** Orders API releases. No local build, redeployme
 slot swap or traffic change is needed. Use the real .NET app, not the old
 `module-04-defining-validation-signals/app/server.js` sample.
 
+Start with [validation-policy.md](validation-policy.md): a valid order must
+return HTTP 200 **and** `"valid":true`.
+
 Run Bash commands from the application repository root. You need curl; the final
 telemetry query also needs Python 3 and Azure CLI signed in with read access to
 your Application Insights component. No connection string is needed.
@@ -88,7 +91,7 @@ use `--app YOUR_COMPONENT --resource-group YOUR_GROUP` for your own resource.
 
 ## 5. State what the evidence supports
 
-Apply the existing [valid-order rule](../module-03-staging-and-comparing-releases/validation-policy.md):
+Apply the existing [valid-order rule](validation-policy.md):
 HTTP 200 **and** `valid:true`. Both releases may pass these smoke checks; do not
 invent a failure. One request per input does not establish a production SLO or
 approve a release. Missing identity, too little data or stale records means
