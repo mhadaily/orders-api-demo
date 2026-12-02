@@ -1,5 +1,6 @@
 // Module 4 - comparison and classification, one row per release identity.
-// Exercise release identities (pass each with --release): m4-exercise-baseline and m4-exercise-candidate-seeded-defect (not the ordinary orders-* releases).
+// Pass selected emitted identities with --release; m4-exercise-* for the optional exercise.
+// Passing real-slot identities does not turn the illustrative thresholds into production policy.
 // Classifies each release as green, red or insufficient using the criteria passed in.
 // The numbers below come from deploy/validation/criteria.illustrative.json: ILLUSTRATIVE
 // isolated-exercise criteria, not an owner-approved production policy.

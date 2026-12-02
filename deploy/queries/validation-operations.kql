@@ -1,5 +1,6 @@
 // Module 4 - operations: readiness versus the business operation, per release.
-// Exercise release identities (pass each with --release): m4-exercise-baseline and m4-exercise-candidate-seeded-defect (not the ordinary orders-* releases).
+// Pass observed identities with --release: orders-baseline and orders-candidate for the real slots.
+// The optional isolated exercise uses its distinct m4-exercise-* identities instead.
 // Shows that GET /health/ready can be 200 while a VALID order of one currency is rejected.
 // Placeholders: <WINDOW_START_UTC>, <WINDOW_END_UTC>, <RELEASE_IDS>, <IDENTITY_KEY>.
 let WindowStart = datetime(<WINDOW_START_UTC>);
