@@ -81,6 +81,8 @@ Keep release evidence in your own pipeline run: the selected artifact source,
 build hashes, approval history, UTC timestamps and observed validation results.
 Follow [RELEASE-GUIDE.md](RELEASE-GUIDE.md) for the procedure and
 [VALIDATION-GUIDE.md](VALIDATION-GUIDE.md) to compare deployed releases.
+The [App Service recovery options example](app-service-state-to-operation.md)
+illustrates how to match the observed slot state to a possible recovery path.
 
 Production exposure is a production change even when the candidate remains in
 the staging slot. The production environment's configured checks run before
