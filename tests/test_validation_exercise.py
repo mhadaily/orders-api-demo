@@ -1,4 +1,6 @@
 import argparse
+from contextlib import redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "deploy/validation"))
@@ -30,6 +33,30 @@ class ValidationExerciseTests(unittest.TestCase):
     def test_identity_key_override_reaches_query(self):
         text = run_query.render("validation-comparison", self.args(identity_key="buildSha"), CRIT["criteria"])
         self.assertIn('IdentityKey = "buildSha"', text)
+
+    def test_invalid_windows_fail_before_rendering_or_querying_azure(self):
+        windows = [
+            ("", "2026-01-01T01:00:00Z", "START or END is empty"),
+            ("2026-01-01T00:00:00Z", "", "START or END is empty"),
+            ("not-a-time", "2026-01-01T01:00:00Z", "UTC timestamps"),
+            ("2026-01-01T00:00:00", "2026-01-01T01:00:00Z", "UTC timezone"),
+            ("2026-01-01T00:00:00+01:00", "2026-01-01T01:00:00Z", "UTC timezone"),
+            ("2026-01-01T01:00:00Z", "2026-01-01T00:00:00Z", "earlier than"),
+            ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", "earlier than"),
+        ]
+        for start, end, message in windows:
+            with self.subTest(start=start, end=end):
+                argv = ["run_query.py", "validation-operations", "--start", start, "--end", end, "--print-query"]
+                stderr = io.StringIO()
+                with patch.object(sys, "argv", argv), redirect_stderr(stderr), \
+                        patch.object(run_query, "render") as render, \
+                        patch.object(run_query.subprocess, "run") as azure:
+                    with self.assertRaises(SystemExit) as result:
+                        run_query.main()
+                self.assertEqual(result.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
+                render.assert_not_called()
+                azure.assert_not_called()
 
     def test_comparison_classifies_insufficient_before_red(self):
         text = (ROOT / "deploy/queries/validation-comparison.kql").read_text()

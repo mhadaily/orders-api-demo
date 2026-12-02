@@ -90,6 +90,10 @@ This prints KQL without contacting Azure. It fills
 [validation-operations.kql](queries/validation-operations.kql), which reads the
 Application Insights `requests` table and emitted `releaseId`/`orderCurrency`.
 
+If the runner reports an empty `START` or `END`, the timestamps were not set
+in this terminal. Repeat Step 3 to capture a new request window, then rerun the
+query. Do not copy KQL containing `datetime()` or invent a start time.
+
 **CLI:** Remove `--print-query` to execute it:
 
 ```bash

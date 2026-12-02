@@ -6,6 +6,7 @@ Substitutes the <PLACEHOLDERS> (criteria come from criteria.illustrative.json), 
 Needs `az login` with read access to the component. No secrets are read or printed.
 """
 import argparse, json, subprocess, sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,6 +45,17 @@ def main():
     ap.add_argument("--save", help="write raw JSON result here")
     ap.add_argument("--print-query", action="store_true")
     a = ap.parse_args()
+    if not a.start.strip() or not a.end.strip():
+        ap.error("START or END is empty. Set START before sending the requests and END afterwards in the same terminal; do not guess the request window.")
+    try:
+        start = datetime.fromisoformat(a.start.replace("Z", "+00:00"))
+        end = datetime.fromisoformat(a.end.replace("Z", "+00:00"))
+    except ValueError:
+        ap.error("--start and --end must be UTC timestamps, e.g. 2026-12-02T01:23:27Z.")
+    if any(value.tzinfo is None or value.utcoffset() != timedelta(0) for value in (start, end)):
+        ap.error("--start and --end must include the UTC timezone (Z or +00:00).")
+    if start >= end:
+        ap.error("--start must be earlier than --end; preserve the actual request window.")
     crit = json.loads((ROOT / "deploy/validation/criteria.illustrative.json").read_text())["criteria"]
     q = render(a.query, a, crit)
     if a.print_query:
