@@ -77,7 +77,10 @@ Any later successful inspection is separate evidence: it does not turn a failed
 historical pipeline run green or establish acceptable performance.
 
 Telemetry needs `APPLICATIONINSIGHTS_CONNECTION_STRING` on each slot; without it telemetry is off.
-Historical run evidence and its limits are in [RUNS.md](RUNS.md).
+Keep release evidence in your own pipeline run: the selected artifact source,
+build hashes, approval history, UTC timestamps and observed validation results.
+Follow [RELEASE-GUIDE.md](RELEASE-GUIDE.md) for the procedure and
+[VALIDATION-GUIDE.md](VALIDATION-GUIDE.md) to compare deployed releases.
 
 Production exposure is a production change even when the candidate remains in
 the staging slot. The production environment's configured checks run before
@@ -119,10 +122,10 @@ and `verify-production` (clear + validate) commands remain for manual use. `orde
 `releaseSourceCommit` (default: this pipeline's commit) so new control YAML can stage a retained pair; pair
 source, digests and build reports are still verified.
 
-**Status:** this layout is covered by fake-client tests, build-only CI and the Azure YAML preview. It has not
-been executed against the live target. Stage run 69 and promote run 77 used the earlier single `runOnce.deploy`
-layout; they are historical evidence for that layout only. The hook change did not cause the timeout in
-[RUNS.md](RUNS.md).
+The local regression tests use fake Azure/HTTP clients. Passing those tests
+does not verify a deployment or your environment's permissions and checks.
+Inspect your own pipeline's hook logs and resulting slot state before treating
+a release as verified.
 
 ## Bounded exposure observation
 

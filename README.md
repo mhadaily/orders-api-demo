@@ -45,8 +45,9 @@ slot-capable App Service and the permissions described in the release guide.
 No subscription, service connection, OIDC trust or approval is created by
 cloning this repository. Do not use a customer production app for experiments.
 
-[Recorded run evidence](deploy/RUNS.md) describes the actual Azure Pipelines
-checks and their limits. GitHub publishing does not prove that the GitHub Azure
+Use your own pipeline logs and the checks in the
+[release guide](deploy/RELEASE-GUIDE.md) to verify each release. Publishing
+this repository does not prove that the GitHub Azure
 login or staging workflow has run. The older `orders-api-github.yml` and
 `github-environment-gate.example.yaml` files are preserved comparison material;
 the latter intentionally contains no deployment implementation.

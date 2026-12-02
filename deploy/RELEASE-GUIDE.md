@@ -41,11 +41,10 @@ Azure CLI step) are shared templates, not further pipelines. `ci/build-release-p
 `deploy/deploy.sh` performs the Azure CLI work. YAML orchestration by itself
 does not deploy the application.
 
-The deployment jobs in the current YAML use separate `runOnce` lifecycle hooks. **This hook layout has
-been validated locally (fake-client tests), by build-only CI and by Azure's YAML preview, but it has not yet
-been executed against the live target.** Stage run 69 and promote run 77 ran the *earlier* layout that put
-everything under `runOnce.deploy`; their results stay valid evidence for that layout and are not a replay of
-these hooks.
+The deployment jobs use separate `runOnce` lifecycle hooks, with responsibilities
+shown below. Verify each hook in your own pipeline logs. Local fake-client tests,
+a successful build and YAML validation do not prove that a deployment or its
+environment checks succeeded.
 
 | Pipeline | Hook | Duty (`deploy/deploy.sh` command) |
 | --- | --- | --- |
@@ -406,7 +405,8 @@ It fails closed on active/unreadable routing, wrong identity/build, readiness
 or business failure. A successful later observation does not change the
 historical run's result. The 30-second diagnostic timeout is not a latency SLO.
 See [README.md](README.md#checking-an-already-completed-swap-without-repeating-it)
-for exact behavior and [RUNS.md](RUNS.md) for the recorded failed attempt.
+for exact behavior. Keep the failed pipeline log and the later inspection as
+separate evidence in your own release record.
 
 ## Stop, containment and recording
 
