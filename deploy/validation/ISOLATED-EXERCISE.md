@@ -125,7 +125,7 @@ Run from the repository root. Pick a scratch folder `OUT=/tmp/m4-exercise` (must
     ```
 
 `run_query.py` only substitutes the `<PLACEHOLDERS>` from `criteria.illustrative.json` into
-`deploy/queries/validation-*.kql` and calls `az monitor app-insights query`; `--print-query` shows the
+`deploy/validation/templates/validation-*.kql` and calls `az monitor app-insights query`; `--print-query` shows the
 exact KQL. The earlier `request-comparison.kql` is unchanged.
 
 ## Fixed recorded evidence (the author's run)

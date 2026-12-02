@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Run one deploy/queries/validation-*.kql file against the Application Insights component (read-only).
+"""Run one deploy/validation/templates/*.kql file against Application Insights (read-only).
 
 Substitutes the <PLACEHOLDERS> (criteria come from criteria.illustrative.json), runs
 `az monitor app-insights query`, saves the raw JSON next to --save (optional) and prints a readable table.
 Needs `az login` with read access to the component. No secrets are read or printed.
+For paste-ready Portal queries, use deploy/queries/validation-*.kql instead.
 """
 import argparse, json, subprocess, sys
 from datetime import datetime, timedelta
@@ -13,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def render(name, args, crit):
-    text = (ROOT / "deploy/queries" / f"{name}.kql").read_text()
+    text = (ROOT / "deploy/validation/templates" / f"{name}.kql").read_text()
     values = {"WINDOW_START_UTC": args.start, "WINDOW_END_UTC": args.end,
               "RELEASE_IDS": json.dumps(args.release or []),
               "IDENTITY_KEY": args.identity_key or crit["IDENTITY_KEY"],

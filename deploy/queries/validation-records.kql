@@ -1,19 +1,10 @@
-// Module 4 - emitted records, one row per request (Application Insights component Logs table `requests`).
-// Pass observed identities with --release: orders-baseline and orders-candidate for the real slots.
-// The optional isolated exercise uses its distinct m4-exercise-* identities instead.
-// Placeholders are replaced by deploy/validation/run_query.py (or by hand): <WINDOW_START_UTC>,
-// <WINDOW_END_UTC>, <RELEASE_IDS> (JSON list, e.g. ["a","b"]; [] = every release).
-// Emitted schema read here: timestamp, name, url, resultCode, success, itemCount,
-// cloud_RoleName, cloud_RoleInstance, application_Version, customDimensions.releaseId,
-// customDimensions.orderCurrency (set on POST /orders/validate only).
-let WindowStart = datetime(<WINDOW_START_UTC>);
-let WindowEnd = datetime(<WINDOW_END_UTC>);
-let Releases = dynamic(<RELEASE_IDS>);
+// Paste into Application Insights > Logs. Select the time range in the Portal.
 requests
-| where timestamp >= WindowStart and timestamp < WindowEnd
 | where cloud_RoleName == "gmb-orders-api"
-| extend ReleaseId = tostring(customDimensions.releaseId), OrderCurrency = tostring(customDimensions.orderCurrency)
-| where array_length(Releases) == 0 or ReleaseId in (Releases)
-| project timestamp, Path = tostring(parse_url(url).Path), resultCode, success, itemCount,
-          ReleaseId, ApplicationVersion = application_Version, OrderCurrency, cloud_RoleName, cloud_RoleInstance
-| order by ReleaseId asc, timestamp asc
+| extend Release = tostring(customDimensions.releaseId),
+         Currency = tostring(customDimensions.orderCurrency),
+         Operation = tostring(parse_url(url).Path)
+| where Release in ("orders-baseline", "orders-candidate")
+| where Operation in ("/health/ready", "/orders/validate")
+| project timestamp, Release, Operation, Currency, resultCode, success
+| order by timestamp desc

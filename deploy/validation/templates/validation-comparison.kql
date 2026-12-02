@@ -1,4 +1,5 @@
-// Module 4 - comparison and classification, one row per release identity.
+// CLI template rendered by run_query.py; not a paste-ready Portal query.
+// Comparison and classification, one row per release identity.
 // Pass selected emitted identities with --release; m4-exercise-* for the optional exercise.
 // Passing real-slot identities does not turn the illustrative thresholds into production policy.
 // Classifies each release as green, red or insufficient using the criteria passed in.

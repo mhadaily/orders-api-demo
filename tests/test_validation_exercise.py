@@ -59,7 +59,7 @@ class ValidationExerciseTests(unittest.TestCase):
                 azure.assert_not_called()
 
     def test_comparison_classifies_insufficient_before_red(self):
-        text = (ROOT / "deploy/queries/validation-comparison.kql").read_text()
+        text = (ROOT / "deploy/validation/templates/validation-comparison.kql").read_text()
         self.assertLess(text.index('InsufficientReasons != "", "INSUFFICIENT"'), text.index('"RED"'))
         for reason in ["missing-identity", "thin-readiness", "thin-USD", "thin-EUR", "not-fully-sampled", "stale"]:
             self.assertIn(reason, text)

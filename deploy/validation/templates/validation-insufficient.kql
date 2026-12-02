@@ -1,4 +1,5 @@
-// Module 4 - why a release is (or is not) insufficient: one row per evidence-quality check.
+// CLI template rendered by run_query.py; not a paste-ready Portal query.
+// Why a release is (or is not) insufficient: one row per evidence-quality check.
 // Pass selected emitted identities with --release; m4-exercise-* for the optional exercise.
 // Passing real-slot identities does not turn the illustrative thresholds into production policy.
 // Long form of the checks inside validation-comparison.kql so each can be read alone.

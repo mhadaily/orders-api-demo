@@ -1,0 +1,26 @@
+// CLI template rendered by run_query.py. For Portal use deploy/queries/validation-operations.kql.
+// Operations: readiness versus the business operation, per release.
+// Pass observed identities with --release: orders-baseline and orders-candidate for the real slots.
+// The optional isolated exercise uses its distinct m4-exercise-* identities instead.
+// Shows that GET /health/ready can be 200 while a VALID order of one currency is rejected.
+// Placeholders: <WINDOW_START_UTC>, <WINDOW_END_UTC>, <RELEASE_IDS>, <IDENTITY_KEY>.
+let WindowStart = datetime(<WINDOW_START_UTC>);
+let WindowEnd = datetime(<WINDOW_END_UTC>);
+let Releases = dynamic(<RELEASE_IDS>);
+let IdentityKey = "<IDENTITY_KEY>";
+requests
+| where timestamp >= WindowStart and timestamp < WindowEnd
+| where cloud_RoleName == "gmb-orders-api"
+// Cohort first: keep only the selected releases by their EMITTED releaseId (records with no releaseId at all are kept too).
+| where array_length(Releases) == 0 or tostring(customDimensions.releaseId) in (Releases) or isempty(tostring(customDimensions.releaseId))
+// Then map identity from IdentityKey (releaseId normally; a deliberately absent key for the missing-identity diagnostic).
+| extend ReleaseId = iff(isempty(tostring(customDimensions[IdentityKey])), "(missing identity)", tostring(customDimensions[IdentityKey]))
+| extend Path = tostring(parse_url(url).Path), Currency = tostring(customDimensions.orderCurrency)
+| where Path in ("/health/ready", "/orders/validate")
+| extend Signal = case(Path == "/health/ready", "readiness",
+                       Currency == "", "validate-no-currency",
+                       strcat("valid-order-", Currency))
+| summarize Requests = sum(itemCount), Failures = sumif(itemCount, success == false),
+            ResultCodes = strcat_array(make_set(resultCode), ",")
+  by ReleaseId, Signal
+| order by ReleaseId asc, Signal asc
