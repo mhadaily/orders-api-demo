@@ -1,4 +1,5 @@
 // Module 4 - why a release is (or is not) insufficient: one row per evidence-quality check.
+// Exercise release identities (pass each with --release): m4-exercise-baseline and m4-exercise-candidate-seeded-defect (not the ordinary orders-* releases).
 // Long form of the checks inside validation-comparison.kql so each can be read alone.
 // A failed check means INSUFFICIENT evidence, never green. Criteria are ILLUSTRATIVE exercise values.
 // Placeholders: <WINDOW_START_UTC>, <WINDOW_END_UTC>, <RELEASE_IDS>, <IDENTITY_KEY>,

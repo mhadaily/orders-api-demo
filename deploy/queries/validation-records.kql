@@ -1,4 +1,5 @@
 // Module 4 - emitted records, one row per request (Application Insights component Logs table `requests`).
+// Exercise release identities (pass each with --release): m4-exercise-baseline and m4-exercise-candidate-seeded-defect (not the ordinary orders-* releases).
 // Placeholders are replaced by deploy/validation/run_query.py (or by hand): <WINDOW_START_UTC>,
 // <WINDOW_END_UTC>, <RELEASE_IDS> (JSON list, e.g. ["a","b"]; [] = every release).
 // Emitted schema read here: timestamp, name, url, resultCode, success, itemCount,

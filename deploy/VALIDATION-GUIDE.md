@@ -111,12 +111,46 @@ Run from the repository root. Pick a scratch folder `OUT=/tmp/m4-exercise` (must
     ```bash
     python3 deploy/validation/run_query.py validation-comparison --start <WINDOW_START> --end <START+7.5s> --release m4-exercise-baseline
     ```
-11. **Insufficient: stale.** Re-run step 7 once the records are more than 30 minutes old (the query uses the
-    server's `now()`), or query an older real window. Expect `stale` in `InsufficientReasons`.
+11. **Insufficient: stale (different, historical scope).** The recorded stale example is **not** the isolated
+    exercise and is not a pure stale case. It reads the *older production* releases `orders-baseline` and
+    `orders-candidate` in the fixed real window `2026-12-01T22:48:00Z` to `23:20:00Z`, read-only, and is not evaluated
+    as a release. It is `INSUFFICIENT` for **stale (age 41.9 min) and thin data** (no USD/EUR validations for the
+    baseline, no EUR for the candidate): two violations, not one. It only shows that a window with old or thin
+    data is never green. For a pure stale case on the isolated releases, re-run step 7 for your own window after
+    more than 30 minutes (the query uses the server's `now()`); that was not waited for or recorded here.
+    ```bash
+    python3 deploy/validation/run_query.py validation-comparison --start 2026-12-01T22:48:00Z --end 2026-12-01T23:20:00Z --release orders-baseline --release orders-candidate
+    ```
 
 `run_query.py` only substitutes the `<PLACEHOLDERS>` from `criteria.illustrative.json` into
 `deploy/queries/validation-*.kql` and calls `az monitor app-insights query`; `--print-query` shows the
 exact KQL. The earlier `request-comparison.kql` is unchanged.
+
+## Fixed recorded evidence (the author's run)
+
+The author's evaluated run used the window below. Run ids such as `m4-20261202b` are labels only; the actual
+UTC date was 2026-12-01. An earlier smoke run (`m4-20261202a`, 23:52Z) was not evaluated. Use your own window.
+
+```bash
+python3 deploy/validation/run_query.py validation-comparison \
+  --start 2026-12-01T23:54:15Z --end 2026-12-01T23:54:40Z \
+  --release m4-exercise-baseline --release m4-exercise-candidate-seeded-defect
+```
+
+Arguments: `--start` / `--end` UTC window (end exclusive); `--release` repeated once per release identity;
+optional `--identity-key` (diagnostic only); `--save FILE` raw JSON; `--print-query` shows the KQL.
+Saved copies from that run are local-only in `deploy/recording/module-04/` (gitignored).
+
+## What the responses and files retain
+
+- `GET /health/ready` returns the plain text `ready` with HTTP 200. There is no status JSON, no `READY=true`
+  and no release marker in that body.
+- `POST /orders/validate` returns JSON `valid`, `orderId`, `total`, `checks[]` and `release` (the marker). The
+  seeded-defect EUR rejection shows `currency is supported` with `ok:false`, `valid:false`, HTTP 422.
+- `run_exercise.py` saves every request's status and body in its results file. Telemetry keeps only the schema
+  columns above, never bodies.
+- The EUR request is `deploy/order-validation-request-eur.json`. The rule under test is
+  `src/Orders.Api/Release/OrderValidator.cs` (`CandidateRules`; the `SEEDED_DEFECT` branch accepts only USD).
 
 ## Unrun / out of scope
 
