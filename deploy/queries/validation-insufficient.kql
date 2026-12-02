@@ -15,8 +15,10 @@ let QueryTime = now();
 let Per = requests
 | where timestamp >= WindowStart and timestamp < WindowEnd
 | where cloud_RoleName == "gmb-orders-api"
+// Cohort first: keep only the selected releases by their EMITTED releaseId (records with no releaseId at all are kept too).
+| where array_length(Releases) == 0 or tostring(customDimensions.releaseId) in (Releases) or isempty(tostring(customDimensions.releaseId))
+// Then map identity from IdentityKey (releaseId normally; a deliberately absent key for the missing-identity diagnostic).
 | extend ReleaseId = iff(isempty(tostring(customDimensions[IdentityKey])), "(missing identity)", tostring(customDimensions[IdentityKey]))
-| where array_length(Releases) == 0 or ReleaseId in (Releases) or ReleaseId == "(missing identity)"
 | extend Path = tostring(parse_url(url).Path), Currency = tostring(customDimensions.orderCurrency)
 | summarize ReadyN = sumif(itemCount, Path == "/health/ready"),
             UsdN = sumif(itemCount, Path == "/orders/validate" and Currency == "USD"),

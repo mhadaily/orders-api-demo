@@ -102,8 +102,8 @@ Run from the repository root. Pick a scratch folder `OUT=/tmp/m4-exercise` (must
    ```bash
    python3 deploy/validation/run_query.py validation-insufficient $W
    ```
-9. **Insufficient: missing identity.** Same records, but the identity is mapped from a field the app does not
-   emit (`buildSha`). Every record becomes `(missing identity)`, so the verdict is `INSUFFICIENT`, not green.
+9. **Insufficient: missing identity.** The same 16 records: the queries first select the exercise cohort by the
+   emitted `releaseId`, then this diagnostic deliberately maps identity from a field the app does not emit (`buildSha`). Every record becomes `(missing identity)`, so the verdict is `INSUFFICIENT`, not green.
    ```bash
    python3 deploy/validation/run_query.py validation-comparison $W --identity-key buildSha
    ```
