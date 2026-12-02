@@ -73,10 +73,24 @@ For the prepared healthy releases, both readiness checks return `ready`, and all
 four orders return HTTP 200 with `valid:true`. The order response's `release`
 field attributes each result. A ready app can still fail an order check.
 
-## 4. Review the matching telemetry
+## 4. Run the matching telemetry query
 
 Keep the same terminal/window. Allow for ingestion delay; do not widen the window
-to find a preferred result.
+to find a preferred result. Choose the CLI or Portal path, not both.
+
+First, print the exact query with your UTC bounds and release labels:
+
+```bash
+python3 deploy/validation/run_query.py validation-operations \
+  --start "$START" --end "$END" \
+  --release orders-baseline --release orders-candidate --print-query
+```
+
+This prints KQL without contacting Azure. It fills
+[validation-operations.kql](queries/validation-operations.kql), which reads the
+Application Insights `requests` table and emitted `releaseId`/`orderCurrency`.
+
+**CLI:** Remove `--print-query` to execute it:
 
 ```bash
 python3 deploy/validation/run_query.py validation-operations \
@@ -84,10 +98,29 @@ python3 deploy/validation/run_query.py validation-operations \
   --release orders-baseline --release orders-candidate
 ```
 
-This helper runs [validation-operations.kql](queries/validation-operations.kql)
-against Application Insights' `requests` table. It groups readiness and USD/EUR
-results by emitted `releaseId`. Add `--print-query` to inspect the exact KQL;
-use `--app YOUR_COMPONENT --resource-group YOUR_GROUP` for your own resource.
+The runner calls `az monitor app-insights query` and formats the live result.
+Use `--app YOUR_COMPONENT --resource-group YOUR_GROUP` for your own resource.
+
+**Portal alternative:** Use the same rendered query:
+
+1. Copy the complete KQL printed above, including the `let` statements.
+2. In [Azure Portal](https://portal.azure.com), open your Application Insights
+   resource (course component: `appi-ps-orders-mh-2026`).
+3. Select **Logs**, dismiss the example-query dialog if shown, and select
+   **KQL mode** if the editor is in Simple mode.
+4. Paste the rendered KQL. Check the component scope, both release labels and
+   explicit UTC window; do not paste the unfilled template's placeholders.
+5. Select the whole query and click **Run**. Inspect the result table's
+   `ReleaseId`, `Signal`, `Requests`, `Failures` and `ResultCodes`.
+
+Look for the operations you actually sent for both releases. A shorter take
+may contain fewer rows than the full checks in Step 3. Other traffic from the
+same releases/window can also appear; this is not unique request correlation.
+If expected rows are missing, wait 30 seconds and rerun the unchanged query.
+Allow at most three such waits, then report insufficient evidence. Never
+change `START`/`END` during ingestion retries or substitute an older capture.
+
+[Portal query interface](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/log-analytics-overview).
 
 ## 5. State what the evidence supports
 
