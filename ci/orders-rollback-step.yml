@@ -1,0 +1,44 @@
+# One Azure CLI step for the manual rollback pipeline: ONE duty (the fixed script text), pinned target settings.
+# Same shape as orders-deploy-step.yml (which the taught stage/promote pipelines use and which is unchanged), plus:
+#   - ROLLBACK_APPROVAL (the typed reference deploy.sh rollback requires), passed through the environment, never
+#     substituted into the script text;
+#   - EXPECTED_SUBSCRIPTION_ID from the secret pipeline variable OWNER_SUBSCRIPTION_ID (see check-owner-subscription.sh).
+# `script` must always be a fixed literal from the pipeline file, never a run parameter.
+parameters:
+  - { name: displayName, type: string }
+  - { name: script, type: string }
+  - { name: serviceConnection, type: string }
+  - { name: resourceGroup, type: string }
+  - { name: appName, type: string }
+  - { name: productionUrl, type: string }
+  - { name: stagingUrl, type: string }
+  - { name: approvedTarget, type: string }
+  - { name: expectedSource, type: string }
+  - { name: rollbackApproval, type: string, default: '' }
+  - { name: condition, type: string, default: succeeded() }
+
+steps:
+  - task: AzureCLI@2
+    displayName: ${{ parameters.displayName }}
+    condition: ${{ parameters.condition }}
+    inputs:
+      azureSubscription: ${{ parameters.serviceConnection }}
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: |
+        set -euo pipefail
+        bash ci/check-owner-subscription.sh
+        ${{ parameters.script }}
+    env:
+      PAIR_DIR: $(Pipeline.Workspace)/orders-release-pair
+      EXPECTED_SOURCE: ${{ parameters.expectedSource }}
+      EXPECTED_SUBSCRIPTION_ID: $(OWNER_SUBSCRIPTION_ID)
+      RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+      APP_NAME: ${{ parameters.appName }}
+      PRODUCTION_URL: ${{ parameters.productionUrl }}
+      STAGING_URL: ${{ parameters.stagingUrl }}
+      POLL_TRIES: '40'   # App Service cold start after a swap can exceed 3 minutes; polling is read-only and bounded
+      POLL_SLEEP: '10'
+      APPROVED_TARGET: ${{ parameters.approvedTarget }}
+      ROLLBACK_APPROVAL: ${{ parameters.rollbackApproval }}
+      BUILD_BUILDID: $(Build.BuildId)

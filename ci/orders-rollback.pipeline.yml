@@ -1,0 +1,305 @@
+# MANUAL App Service rollback (Orders API). Same shape as orders-stage / orders-promote: lifecycle hooks, one duty each,
+# every hook checks out and downloads for itself, handlers only report. Queue it by hand; nothing triggers it.
+#
+#   mode=preview (default)  Preflight ONLY: pins and read-only checks, then reports state. It can never change Azure:
+#                           the stages that swap do not exist in the compiled run.
+#   mode=execute            Illustrates named human review (ManualValidation) and a Rollback stage in gmb-orders-production:
+#                           preDeploy re-runs the read-only checks, deploy does a last check, ONE swap with the built-in
+#                           AzureAppServiceManage@0 task, then a read-only verify; on:failure / on:success only report.
+#                           The Rollback stage is hard-disabled and cannot swap.
+#                           Enabling it requires a reviewed code change after external controls and a pre-swap evidence
+#                           gate for baseline health and data/schema/settings compatibility are established and tested.
+#
+# THE SEQUENCE ON SCREEN (each numbered item is its own named step; which stage it lives in is shown in brackets)
+#   Guard   [Preflight, each AzureCLI step] ci/check-owner-subscription.sh: service-connection subscription == owner's secret ID
+#           (runs first inside each AzureCLI check/report step; the separate native swap task does not run this guard)
+#   Check 1 [Preflight, Rollback.preDeploy] ci/check-rollback-inputs.sh: local only. Control commit == checked-out commit,
+#           release commit is a full 40-hex id (no default), execute needs named approvers + a well-formed reference
+#   Check 2 [same steps] release pair downloaded by exact run id (orders-release-inputs.steps.yml); its source-commit.txt and
+#           ZIP digests are verified inside Check 4
+#   Check 3 deploy.sh check-runtime: both slots run the required stack
+#   Check 4 deploy.sh check-rollback: pair matches manifests and releaseSourceCommit; URLs match the hosts Azure reports for
+#           this app; approved target string matches; no live routing rule (unreadable = stop); production reports AND builds
+#           as orders-candidate; staging reports AND builds as orders-baseline
+#   Review  [ReviewRollback, execute only] ManualValidation by named people
+#   Re-check 3 and 4 right before the swap (state may have changed during the review)
+#   Final   [Rollback.deploy] Check 4 once more, the step directly before the swap
+#   Swap    [Rollback.deploy, the ONLY mutation] task AzureAppServiceManage@0, Action 'Swap Slots', SourceSlot staging,
+#           SwapWithProduction true: ONE swap, no script, no retry. Input names/values follow the task reference
+#           (learn.microsoft.com .../tasks/reference/azure-app-service-manage-v0); NOT compiled or run on Azure Pipelines.
+#   Verify  [Rollback.deploy] deploy.sh verify-rollback: read-only, bounded polling until production reports and builds as
+#           orders-baseline, fixed USD order 200 valid:true, staging shows the candidate. Not retried.
+#   Report  [on:failure / on:success] deploy.sh report-state: read-only, never a second swap
+#
+# What reads as pipeline YAML and what is still a script: the swap is a built-in task, so its action and slots are visible
+# without reading Bash. The checks and the verification stay in deploy.sh, because they share guards (host cross-check against
+# Azure, a fail-closed JSON parse of the routing rule, manifest comparison of /release/build, cookie-pinned production reads)
+# that tests/ exercise with fakes; inline copies would drift. Because the task does not run those guards itself, "Final check 4"
+# is the step immediately before it, and a task failure or a verify failure is UNKNOWN state: never rerun, report-state, owner decides.
+#
+# Platform and agent: agent jobs run on Microsoft-hosted ubuntu-latest; ManualValidation runs in an agentless server job.
+# AzureAppServiceManage@0 is a built-in task
+# whose input names are the same on any agent OS; AzureCLI@2 steps use scriptType bash because deploy.sh is Bash and Ubuntu
+# has it. Running these checks from a Windows agent would need Git Bash/WSL, which is not tested here.
+#
+# SAFETY DIFFERENCE vs the previous `deploy.sh rollback` swap: that command also required CONFIRM_MUTATION=yes and a typed
+# ROLLBACK_APPROVAL inside the same process as the swap. The native task cannot enforce those. What remains: the hard-false
+# stage condition, ManualValidation, the environment, input check 1 (well-formed approver list and reference), and Final check 4
+# in the step before. The task's own identity is the service connection only; the owner-subscription gate runs in the preceding
+# AzureCLI step, not inside the task. The window between that check and the swap is seconds, not zero.
+#
+# What the swap does and does not do: it returns the baseline that is ALREADY in staging to production, once. It deploys no
+# ZIP. It does not restore data, messages, schemas or slot-sticky setting values. deploy.sh rollback refuses unless
+# production = orders-candidate and staging = orders-baseline (marker AND build report match the pair manifests), no routing
+# rule is live, and both slots run the required runtime. It then polls read-only for the baseline in production.
+#
+# Controls the owner must have in place (this file cannot create or prove them):
+#   * secret pipeline variable OWNER_SUBSCRIPTION_ID (the owner typed it in the pipeline settings; it is never a parameter)
+#   * the gmb-orders-production environment's own approvals/checks, and a service connection limited to this app's resource group
+#   * pipeline permissions so only authorised people can queue this pipeline
+#   * a verified, independently controlled pre-swap gate for baseline health and data/schema/settings compatibility;
+#     the script does not check these before swapping, and the typed reference does not prove them
+# rollbackApprovalReference is a typed string shown to the reviewers and format-checked; neither it nor the approver list proves independent approval.
+# ManualValidation and any environment checks have not been tested; neither establishes that external controls exist.
+#
+# Bash vs PowerShell: the swap needs neither. The check steps are Bash (deploy.sh) on the Ubuntu agent. See deploy/ROLLBACK-PIPELINE.md.
+#
+# Not yet run on Azure Pipelines or against the live app. Module 5 Clip 2 only shows this file; Module 6 owns execution.
+trigger: none
+pr: none
+
+parameters:
+  - name: mode
+    type: string
+    default: preview
+    values: [preview, execute]
+  - { name: serviceConnection, type: string }
+  - { name: buildProject, type: string }
+  - { name: buildDefinition, type: string }
+  - { name: buildRun, type: string }          # the exact run id of the release-pair build (pinned; never "latest")
+  - { name: controlSourceCommit, type: string }   # full commit of THIS pipeline code; queue with --commit-id to match
+  - { name: releaseSourceCommit, type: string }   # full commit the pair was built from; no default on purpose
+  - { name: resourceGroup, type: string }
+  - { name: appName, type: string }
+  - { name: productionUrl, type: string }
+  - { name: stagingUrl, type: string }
+  - { name: approvedTarget, type: string }    # RESOURCE_GROUP/APP_NAME, typed separately; a string comparison only
+  - name: rollbackApprovers                   # execute only: named people for the manual gate
+    type: string
+    default: ''
+  - name: rollbackApprovalReference           # execute only: typed reference; NOT verified anywhere
+    type: string
+    default: ''
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: Preflight
+    jobs:
+      - job: ReadOnlyChecks
+        displayName: Pins and read-only rollback checks
+        steps:
+          - template: orders-release-inputs.steps.yml
+            parameters:
+              buildProject: ${{ parameters.buildProject }}
+              buildDefinition: ${{ parameters.buildDefinition }}
+              buildRun: ${{ parameters.buildRun }}
+          - bash: bash ci/check-rollback-inputs.sh
+            displayName: Check source pins and inputs (local only, no Azure call)
+            env:
+              MODE: ${{ parameters.mode }}
+              BUILD_SOURCEVERSION: $(Build.SourceVersion)
+              CONTROL_SOURCE_COMMIT: ${{ parameters.controlSourceCommit }}
+              RELEASE_SOURCE_COMMIT: ${{ parameters.releaseSourceCommit }}
+              REVIEW_APPROVERS: ${{ parameters.rollbackApprovers }}
+              ROLLBACK_APPROVAL_REF: ${{ parameters.rollbackApprovalReference }}
+          - template: orders-rollback-step.yml
+            parameters:
+              displayName: "Check 3: both slots run the required runtime (read-only)"
+              script: bash deploy/deploy.sh check-runtime
+              serviceConnection: ${{ parameters.serviceConnection }}
+              resourceGroup: ${{ parameters.resourceGroup }}
+              appName: ${{ parameters.appName }}
+              productionUrl: ${{ parameters.productionUrl }}
+              stagingUrl: ${{ parameters.stagingUrl }}
+              approvedTarget: ${{ parameters.approvedTarget }}
+              expectedSource: ${{ parameters.releaseSourceCommit }}
+          - template: orders-rollback-step.yml
+            parameters:
+              displayName: "Check 4: pair verified, no routing rule, production=candidate, staging=baseline (read-only)"
+              script: bash deploy/deploy.sh check-rollback
+              serviceConnection: ${{ parameters.serviceConnection }}
+              resourceGroup: ${{ parameters.resourceGroup }}
+              appName: ${{ parameters.appName }}
+              productionUrl: ${{ parameters.productionUrl }}
+              stagingUrl: ${{ parameters.stagingUrl }}
+              approvedTarget: ${{ parameters.approvedTarget }}
+              expectedSource: ${{ parameters.releaseSourceCommit }}
+          - template: orders-rollback-step.yml
+            parameters:
+              displayName: Report current state (read-only; no retry, rollback or clearing)
+              script: REPORT_CONTEXT='rollback preflight' bash deploy/deploy.sh report-state
+              serviceConnection: ${{ parameters.serviceConnection }}
+              resourceGroup: ${{ parameters.resourceGroup }}
+              appName: ${{ parameters.appName }}
+              productionUrl: ${{ parameters.productionUrl }}
+              stagingUrl: ${{ parameters.stagingUrl }}
+              approvedTarget: ${{ parameters.approvedTarget }}
+              expectedSource: ${{ parameters.releaseSourceCommit }}
+              condition: succeededOrFailed()
+          - bash: |
+              echo "Preflight finished. Nothing was deployed, swapped, routed or cleared. A failed check means: stop and let the owner decide; do not rerun to get a green result."
+            displayName: Preflight responsibility
+            condition: succeededOrFailed()
+
+  - ${{ if eq(parameters.mode, 'execute') }}:
+    - stage: ReviewRollback
+      dependsOn: Preflight
+      condition: succeeded()
+      jobs:
+        - job: Review
+          pool: server
+          timeoutInMinutes: 65
+          steps:
+            - task: ManualValidation@1
+              timeoutInMinutes: 60
+              inputs:
+                notifyUsers: ${{ parameters.rollbackApprovers }}
+                approvers: ${{ parameters.rollbackApprovers }}
+                allowApproversToApproveTheirOwnRuns: false
+                onTimeout: reject
+                instructions: |
+                  Production is about to be swapped back to the baseline now held in staging. Resume only if the preflight output shows production = orders-candidate, staging = orders-baseline, no routing rule, and independently verified evidence confirms baseline health and data, schema and settings compatibility. Data, messages and slot-sticky setting values are not restored. Typed reference: ${{ parameters.rollbackApprovalReference }}. Rejection or timeout changes nothing.
+
+    - stage: Rollback
+      dependsOn: ReviewRollback
+      condition: and(succeeded(), eq('disabled', 'enabled'))
+      jobs:
+        - deployment: RollbackOrders
+          environment: gmb-orders-production
+          strategy:
+            runOnce:
+              preDeploy:
+                steps:
+                  - template: orders-release-inputs.steps.yml
+                    parameters:
+                      buildProject: ${{ parameters.buildProject }}
+                      buildDefinition: ${{ parameters.buildDefinition }}
+                      buildRun: ${{ parameters.buildRun }}
+                  - bash: bash ci/check-rollback-inputs.sh
+                    displayName: Re-check source pins and inputs (local only)
+                    env:
+                      MODE: ${{ parameters.mode }}
+                      BUILD_SOURCEVERSION: $(Build.SourceVersion)
+                      CONTROL_SOURCE_COMMIT: ${{ parameters.controlSourceCommit }}
+                      RELEASE_SOURCE_COMMIT: ${{ parameters.releaseSourceCommit }}
+                      REVIEW_APPROVERS: ${{ parameters.rollbackApprovers }}
+                      ROLLBACK_APPROVAL_REF: ${{ parameters.rollbackApprovalReference }}
+                  - template: orders-rollback-step.yml
+                    parameters:
+                      displayName: "Re-check 3: runtime of both slots, after the human review (read-only)"
+                      script: bash deploy/deploy.sh check-runtime
+                      serviceConnection: ${{ parameters.serviceConnection }}
+                      resourceGroup: ${{ parameters.resourceGroup }}
+                      appName: ${{ parameters.appName }}
+                      productionUrl: ${{ parameters.productionUrl }}
+                      stagingUrl: ${{ parameters.stagingUrl }}
+                      approvedTarget: ${{ parameters.approvedTarget }}
+                      expectedSource: ${{ parameters.releaseSourceCommit }}
+                  - template: orders-rollback-step.yml
+                    parameters:
+                      displayName: "Re-check 4: pair, routing and slot identities, right before the swap (read-only)"
+                      script: bash deploy/deploy.sh check-rollback
+                      serviceConnection: ${{ parameters.serviceConnection }}
+                      resourceGroup: ${{ parameters.resourceGroup }}
+                      appName: ${{ parameters.appName }}
+                      productionUrl: ${{ parameters.productionUrl }}
+                      stagingUrl: ${{ parameters.stagingUrl }}
+                      approvedTarget: ${{ parameters.approvedTarget }}
+                      expectedSource: ${{ parameters.releaseSourceCommit }}
+              deploy:
+                steps:
+                  - template: orders-release-inputs.steps.yml
+                    parameters:
+                      buildProject: ${{ parameters.buildProject }}
+                      buildDefinition: ${{ parameters.buildDefinition }}
+                      buildRun: ${{ parameters.buildRun }}
+                  - template: orders-rollback-step.yml
+                    parameters:
+                      displayName: "Final check 4: pair, routing and slot identities, immediately before the swap (read-only)"
+                      script: bash deploy/deploy.sh check-rollback
+                      serviceConnection: ${{ parameters.serviceConnection }}
+                      resourceGroup: ${{ parameters.resourceGroup }}
+                      appName: ${{ parameters.appName }}
+                      productionUrl: ${{ parameters.productionUrl }}
+                      stagingUrl: ${{ parameters.stagingUrl }}
+                      approvedTarget: ${{ parameters.approvedTarget }}
+                      expectedSource: ${{ parameters.releaseSourceCommit }}
+                  # THE ONLY MUTATION: a built-in task, no script. Inputs are literal except the pinned target. staging -> production,
+                  # once. retryCountOnTaskFailure is absent on purpose (a repeated swap would undo a successful one).
+                  - task: AzureAppServiceManage@0
+                    displayName: Swap staging (baseline) into production, once, never retried
+                    inputs:
+                      azureSubscription: ${{ parameters.serviceConnection }}
+                      Action: Swap Slots
+                      WebAppName: ${{ parameters.appName }}
+                      ResourceGroupName: ${{ parameters.resourceGroup }}
+                      SourceSlot: staging
+                      SwapWithProduction: true
+                  - template: orders-rollback-step.yml
+                    parameters:
+                      displayName: "Verify after the swap: production = baseline, fixed USD order valid, candidate in staging (read-only, bounded polling)"
+                      script: bash deploy/deploy.sh verify-rollback
+                      serviceConnection: ${{ parameters.serviceConnection }}
+                      resourceGroup: ${{ parameters.resourceGroup }}
+                      appName: ${{ parameters.appName }}
+                      productionUrl: ${{ parameters.productionUrl }}
+                      stagingUrl: ${{ parameters.stagingUrl }}
+                      approvedTarget: ${{ parameters.approvedTarget }}
+                      expectedSource: ${{ parameters.releaseSourceCommit }}
+              on:
+                failure:
+                  steps:
+                    - template: orders-release-inputs.steps.yml
+                      parameters:
+                        buildProject: ${{ parameters.buildProject }}
+                        buildDefinition: ${{ parameters.buildDefinition }}
+                        buildRun: ${{ parameters.buildRun }}
+                        downloadPair: false
+                    - template: orders-rollback-step.yml
+                      parameters:
+                        displayName: Report current state (read-only; no retry, second swap or clearing)
+                        script: REPORT_CONTEXT='rollback failed' bash deploy/deploy.sh report-state
+                        serviceConnection: ${{ parameters.serviceConnection }}
+                        resourceGroup: ${{ parameters.resourceGroup }}
+                        appName: ${{ parameters.appName }}
+                        productionUrl: ${{ parameters.productionUrl }}
+                        stagingUrl: ${{ parameters.stagingUrl }}
+                        approvedTarget: ${{ parameters.approvedTarget }}
+                        expectedSource: ${{ parameters.releaseSourceCommit }}
+                    - bash: |
+                        echo "Rollback failed or could not be verified. The handler cannot tell whether the swap completed and does nothing further. Do NOT rerun: a second swap would undo a successful first one. Read the report and the slot markers, then an authorized owner decides."
+                      displayName: Failure responsibility
+                success:
+                  steps:
+                    - template: orders-release-inputs.steps.yml
+                      parameters:
+                        buildProject: ${{ parameters.buildProject }}
+                        buildDefinition: ${{ parameters.buildDefinition }}
+                        buildRun: ${{ parameters.buildRun }}
+                        downloadPair: false
+                    - template: orders-rollback-step.yml
+                      parameters:
+                        displayName: Report current state (read-only)
+                        script: REPORT_CONTEXT='rollback succeeded' bash deploy/deploy.sh report-state
+                        serviceConnection: ${{ parameters.serviceConnection }}
+                        resourceGroup: ${{ parameters.resourceGroup }}
+                        appName: ${{ parameters.appName }}
+                        productionUrl: ${{ parameters.productionUrl }}
+                        stagingUrl: ${{ parameters.stagingUrl }}
+                        approvedTarget: ${{ parameters.approvedTarget }}
+                        expectedSource: ${{ parameters.releaseSourceCommit }}
+                    - bash: |
+                        echo "The app reports orders-baseline in production and the candidate in staging. Still open for the owner: data and schema written by the candidate, slot-sticky setting values, telemetry evidence, and the incident record."
+                      displayName: Success responsibility
