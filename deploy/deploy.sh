@@ -2,7 +2,7 @@
 # Orders API slot deployment: check-runtime | stage | validate-staging | route | promote | verify-production | validate-production
 #                              | seed-baseline production|staging | rollback
 # Hook-sized commands used by the lifecycle-hook pipelines (each does ONE duty):
-#   check-stage | check-route | expose | sample | check-promote | clear-routing | report-state
+#   check-stage | check-route | expose | sample | check-promote | clear-routing | report-state | check-rollback (read-only)
 #   route = check-route + expose + sample in one process (kept for manual use); stage/promote/verify-production unchanged.
 # Inputs (environment): RESOURCE_GROUP APP_NAME PRODUCTION_URL STAGING_URL  PAIR_DIR (built release pair)
 #   EXPECTED_SOURCE (commit the pair must have been built from; pipelines always set it)
@@ -228,6 +228,18 @@ promote_checks() { # read-only swap preconditions
   [ "$rc" = 0 ] || [ "${LIVE_RULE_REVIEWED:-}" = yes ] || die "a routing rule is live; review it, then LIVE_RULE_REVIEWED=yes (clear-routing or verify-production clears it after the swap)"
 }
 
+rollback_checks() { # read-only rollback preconditions, shared by check-rollback and rollback (same checks, same order)
+  local rc=0; routing_state || rc=$?
+  [ "$rc" = 0 ] || die "contain first: a routing rule is live or unreadable (code $rc). Clear it: az webapp traffic-routing clear -g $RESOURCE_GROUP -n $APP_NAME, then re-run"
+  need_marker "$PRODUCTION_URL" "$CAND" production; build_matches "$PRODUCTION_URL" candidate
+  need_marker "$STAGING_URL" "$BASE" staging; build_matches "$STAGING_URL" baseline
+}
+
+rollback_verify() { # READ-ONLY post-swap verification, shared by `rollback` and `verify-rollback`; never swaps or retries
+  wait_for "$PRODUCTION_URL" baseline production; validate_site "$PRODUCTION_URL" "$BASE"
+  wait_for "$STAGING_URL" candidate "staging (candidate kept for investigation)"
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   check-runtime) load_inputs; check_runtime ;;
@@ -323,19 +335,24 @@ case "$cmd" in
     if [ "$t" = production ]; then restart_site; else restart_site staging; fi
     wait_for "$u" baseline "$t"; validate_site "$u" "$BASE"
     echo "BASELINE_SEEDED_UTC=$(utc) target=$t" ;;
+  check-rollback) # read-only preflight (manual rollback pipeline): the rollback preconditions, nothing is changed
+    load_inputs mutating; verify_pair; check_runtime; rollback_checks
+    echo "ROLLBACK_PREFLIGHT_OK_UTC=$(utc): nothing was changed" ;;
   rollback)
     # Explicitly authorized: one swap that returns the retained baseline (now in staging) to production.
     load_inputs mutating; verify_pair; check_runtime
     [ -n "${ROLLBACK_APPROVAL:-}" ] || die "ROLLBACK_APPROVAL=<owner approval reference> is required (typed reference, not verified here)"
     confirm "swap slots back so production serves orders-baseline"
-    rc=0; routing_state || rc=$?
-    [ "$rc" = 0 ] || die "contain first: a routing rule is live or unreadable (code $rc). Clear it: az webapp traffic-routing clear -g $RESOURCE_GROUP -n $APP_NAME, then re-run"
-    need_marker "$PRODUCTION_URL" "$CAND" production; build_matches "$PRODUCTION_URL" candidate
-    need_marker "$STAGING_URL" "$BASE" staging; build_matches "$STAGING_URL" baseline
+    rollback_checks
     echo "rollback swap started $(utc) approval=$ROLLBACK_APPROVAL"
     az webapp deployment slot swap -g "$RESOURCE_GROUP" -n "$APP_NAME" --slot staging --target-slot production
-    wait_for "$PRODUCTION_URL" baseline production; validate_site "$PRODUCTION_URL" "$BASE"
-    wait_for "$STAGING_URL" candidate "staging (candidate kept for investigation)"
+    rollback_verify
     echo "ROLLED_BACK_UTC=$(utc)  Not restored by a swap: data the candidate wrote outside the app, slot-sticky settings." ;;
-  *) echo "usage: deploy.sh check-runtime|check-stage|stage|validate-staging|check-route|expose|sample|route|check-promote|promote|clear-routing|verify-production|validate-production|report-state|seed-baseline production|staging|rollback" >&2; exit 2 ;;
+  verify-rollback) # read-only: used by the pipeline AFTER its native swap task; no CONFIRM_MUTATION, nothing is changed
+    load_inputs mutating; verify_pair
+    echo "READ-ONLY: checking the app after the swap task; no deployment, swap or routing changes, no retry"
+    rc=0; routing_state || rc=$?; [ "$rc" = 0 ] || die "a routing rule is live or unreadable after the swap (code $rc); not verified"
+    rollback_verify
+    echo "ROLLBACK_VERIFIED_UTC=$(utc)  Identity, build and the fixed USD order were checked. Not proven: data/schema compatibility, slot-sticky settings, telemetry health." ;;
+  *) echo "usage: deploy.sh check-runtime|check-stage|stage|validate-staging|check-route|expose|sample|route|check-promote|promote|clear-routing|verify-production|validate-production|report-state|seed-baseline production|staging|check-rollback|rollback|verify-rollback" >&2; exit 2 ;;
 esac

@@ -71,6 +71,10 @@ elif tool == "curl":
         variant = "baseline"
     if os.environ.get("TEST_AFTER_SWAP") == "1":
         variant = "baseline" if "orders-staging." in url else "candidate"
+    if os.environ.get("TEST_ROLLBACK") == "1":
+        # before the swap: production = candidate, staging = baseline (the state a rollback needs); the swap exchanges them
+        staging_host = "orders-staging." in url
+        variant = ("candidate" if staging_host else "baseline") if state["swaps"] else ("baseline" if staging_host else "candidate")
     if url.endswith("/release/build"):
         if scenario == "wrong-build":
             variant = "baseline" if variant == "candidate" else "candidate"
